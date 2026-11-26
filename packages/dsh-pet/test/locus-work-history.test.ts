@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import { LOCUS_WORK_HISTORY_TOOL, registerPetLocusMainTools } from '../src/host/tools.js'
 import {
-  WORK_HISTORY_INJECTION_SOURCES, WORK_HISTORY_PREFIX, redactCredentials, type WorkHistoryEvent,
+  WORK_HISTORY_INJECTION_SOURCES, WORK_HISTORY_PREFIX, queuedInputHasHuman, redactCredentials, type WorkHistoryEvent,
 } from '../src/host/collab/locus-tools.js'
 import { LOCUS_MAIN_DENIED_TOOLS } from '../src/host/locus/locus-main.js'
 import { REAL_SHAPE_EVENTS } from './fixtures/locus-work-history-events.js'
@@ -41,7 +41,8 @@ interface WorldOptions {
   readonly events: readonly WorkHistoryEvent[]
   /** W is in Host memory (default) or only readable cold. */
   readonly live?: boolean
-  readonly inboxPending?: boolean | undefined
+  /** Queued input contains a human message (undefined: queue unreadable). */
+  readonly humanQueued?: boolean | undefined
   readonly coldFails?: boolean
   readonly paired?: Readonly<Record<string, string>>
 }
@@ -64,7 +65,7 @@ function open(options: WorldOptions) {
       pairedWorkSessionOf: (main: string) => (options.paired ?? { [M]: W })[main],
       readLive: (work: string) => {
         liveReads.push(work)
-        return live ? { events: options.events, inboxPending: 'inboxPending' in options ? options.inboxPending : false } : undefined
+        return live ? { events: options.events, humanQueued: 'humanQueued' in options ? options.humanQueued : false } : undefined
       },
       readCold: async (work: string) => {
         coldReads.push(work)
@@ -163,21 +164,49 @@ describe('locus_work_history', () => {
 
     const out = await run()
 
-    expect(out.status).toBe('unknown')
+    expect(out.status).toBe('busy')
     expect(out.text).toMatch(/轮次 #2（进行中）[\s\S]*进行中的问题/)
     expect(out.text).not.toContain('这是一段过程文本')
     expect(out.text).toContain('已结束的答案')
   })
 
-  it('状态只有 idle 与 unknown：idle 要求在内存、无未结束轮次、输入队列可读且为空', async () => {
+  it('状态：有人交互才算 busy；待办跟进与协作轮次、卸载且日志已结束都算 idle；读不清才 unknown', async () => {
     const finished = humanTurn(1, 'q', 'a')
+    const followUp = '这是一条 locus 待办的跟进任务，由所有者发起。\n\n- 待办标识：todo-1'
     expect((await open({ events: finished }).run()).status).toBe('idle')
-    expect((await open({ events: finished, inboxPending: true }).run()).status).toBe('unknown')
-    expect((await open({ events: finished, inboxPending: undefined }).run()).status).toBe('unknown')
-    expect((await open({ events: [...finished, start(2)] }).run()).status).toBe('unknown')
+    // A queued human message is interaction; an unreadable queue is unknown.
+    expect((await open({ events: finished, humanQueued: true }).run()).status).toBe('busy')
+    expect((await open({ events: finished, humanQueued: undefined }).run()).status).toBe('unknown')
+    // A running human turn is busy.
+    expect((await open({ events: [...finished, start(2), user('user', '新问题')] }).run()).status).toBe('busy')
+    // A running todo follow-up or collaboration wake-up is not human interaction.
+    expect((await open({ events: [...finished, start(2), user('user', followUp)] }).run()).status).toBe('idle')
+    expect((await open({ events: [...finished, start(2), user('plugin:dsh-collab', 'wake')] }).run()).status).toBe('idle')
+    expect((await open({ events: [...finished, start(2)] }).run()).status).toBe('idle')
+    // Not in memory: a closed log is idle (DSH unloads idle sessions); an open one is unknown.
+    expect((await open({ events: finished, live: false }).run()).status).toBe('idle')
+    expect((await open({ events: [...finished, start(2), user('user', '新问题')], live: false }).run()).status).toBe('unknown')
     // A turn/end that does not match its start is a malformed log, never idle.
     expect((await open({ events: [start(1), end(2)] }).run()).status).toBe('unknown')
     expect((await open({ events: [start(1), start(2), end(2)] }).run()).status).toBe('unknown')
+  })
+
+  it('待办跟进轮次标为「待办跟进」而不是人工输入', async () => {
+    const followUp = '这是一条 locus 待办的跟进任务，由 Pet 在工作会话空闲时自动受理。\n\n- 待办标识：todo-2'
+    const out = await open({ events: [...humanTurn(1, '人的问题', '人的答案'), start(2), user('user', followUp), assistant(say('跟进完成')), end(2)] }).run()
+    expect(out.text).toMatch(/轮次 #2\n待办跟进：这是一条 locus 待办的跟进任务/)
+    expect(out.text).toMatch(/轮次 #1\n人工输入：人的问题/)
+  })
+
+  it('queuedInputHasHuman：人发的消息才算；来源读不出时按人处理', () => {
+    const msg = (kind: string | undefined, text: string) => ({ role: 'user', ...(kind === undefined ? {} : { source: { kind } }), content: [{ type: 'text', text }] })
+    expect(queuedInputHasHuman([])).toBe(false)
+    expect(queuedInputHasHuman([msg('plugin:dsh-collab', 'wake'), msg('subagent-settled', 'done')])).toBe(false)
+    expect(queuedInputHasHuman([msg('user', '这是一条 locus 待办的跟进任务，由所有者发起。')])).toBe(false)
+    expect(queuedInputHasHuman([msg('user', '帮我看下')])).toBe(true)
+    expect(queuedInputHasHuman([{ message: msg('user', '包了一层') }])).toBe(true)
+    expect(queuedInputHasHuman([msg(undefined, '?')])).toBe(true)
+    expect(queuedInputHasHuman(['garbage'])).toBe(true)
   })
 
   it('spec Scenario "关键词搜索"', async () => {
@@ -222,12 +251,12 @@ describe('locus_work_history', () => {
     expect(turnsOf(out.text)).toEqual([])
   })
 
-  it('spec Scenario "不在内存时状态未知"', async () => {
+  it('spec Scenario "不在内存且日志已结束时为空闲"', async () => {
     const { run, coldReads, liveReads } = open({ events: humanTurn(1, '冷读的问题', '冷读的答案'), live: false })
 
     const out = await run()
 
-    expect(out).toMatchObject({ ok: true, status: 'unknown' })
+    expect(out).toMatchObject({ ok: true, status: 'idle' })
     expect(out.text).toContain('冷读的答案')
     expect(liveReads).toEqual([W])
     expect(coldReads).toEqual([W])

@@ -13,6 +13,7 @@ import type { TodoRecord } from './host/ledger/todo.js'
 import type { PetTodoView } from './wire.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createTodoAutoAccepter } from './host/ledger/auto-accept.js'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -62,6 +63,7 @@ import { projectTodoForOwner } from './host/ledger/owner-view.js'
 import { createOwnerLedger } from './host/ledger/owner-ledger.js'
 import { LocusCollab, type LocusMainRef } from './host/collab/locus-collab.js'
 import type { LocusMainToolsDeps, SubagentMessenger, WorkHistoryEvent } from './host/collab/locus-tools.js'
+import { queuedInputHasHuman } from './host/collab/locus-tools.js'
 import { CollabTodoBackend } from './host/collab/todo-backend.js'
 import type { TodoBackend } from './host/ledger/backend.js'
 import type { CollabService } from './host/collab/types.js'
@@ -516,8 +518,15 @@ async function initialize(
    */
   /** Read-only "旧版" todos, merged into the owner panel (design D10). Never written. */
   const legacyTodos: TodoBackend = legacyTodoBackend(sharedFactLedgerStore)
+  /** Set once the idle auto-accepter exists (declared further down); a no-op until then. */
+  let scheduleTodoAutoAccept: (workSessionId: string) => void = () => {}
   const todoBackend: TodoBackend = {
-    registerTodoItem: input => collabTodoBackend.registerTodoItem(input),
+    registerTodoItem: async input => {
+      const record = await collabTodoBackend.registerTodoItem(input)
+      // A fresh todo is taken on at once when nobody is interacting with its work session.
+      if (record.workSessionId !== undefined) scheduleTodoAutoAccept(record.workSessionId)
+      return record
+    },
     getTodoItem: itemId => collabTodoBackend.getTodoItem(itemId),
     listForParent: parentSessionId => collabTodoBackend.listForParent(parentSessionId),
     advanceStatus: (itemId, to, now) => collabTodoBackend.advanceStatus(itemId, to, now),
@@ -757,10 +766,11 @@ async function initialize(
         const handle = ctx.agents.get(workSessionId as never) as { agent?: { inbox?: InboxLike }; inbox?: InboxLike } | undefined
         const inbox = ((handle?.agent ?? handle) as { inbox?: InboxLike } | undefined)?.inbox
         // Readable only when BOTH queues are real lists; anything else is "unknown", never "empty".
-        const inboxPending = inbox !== undefined && Array.isArray(inbox.nextTurn) && Array.isArray(inbox.nextStep)
-          ? inbox.nextTurn.length + inbox.nextStep.length > 0
+        // Only a queued HUMAN message makes the session busy (`locus-dispatch-idle-work`).
+        const humanQueued = inbox !== undefined && Array.isArray(inbox.nextTurn) && Array.isArray(inbox.nextStep)
+          ? queuedInputHasHuman([...inbox.nextTurn, ...inbox.nextStep])
           : undefined
-        return { events: session.snapshotEvents() as readonly WorkHistoryEvent[], inboxPending }
+        return { events: session.snapshotEvents() as readonly WorkHistoryEvent[], humanQueued }
       },
       readCold: async (workSessionId: string) => {
         const inspect = createSessionInspector(ctx.get('sessionQuery') as Parameters<typeof createSessionInspector>[0])
@@ -3150,6 +3160,42 @@ async function initialize(
     advanceStatus: async (id, to) => todoBackend.advanceStatus(id, to, Date.now()),
     log: reason => petWarn(`dsh-pet ledger: ${reason}`),
   })
+
+  /**
+   * Idle auto-accept (`locus-dispatch-idle-work`, no switch by owner decision):
+   * the oldest open todo goes to its work session whenever that session is
+   * quiet — not loaded (DSH unloads idle sessions), or loaded with no running
+   * turn and an empty readable inbox. Triggered on registration and on every
+   * turn end of an actively paired work session; one todo per quiet moment.
+   */
+  const todoAutoAccepter = createTodoAutoAccepter({
+    listTodos: work => todoBackend.listForParent(work),
+    isQuiet: work => {
+      if (!locusRepository.listPairingsOfWork(work).some(main => main.status === 'active')) return false
+      const agent = liveTodoAgent(work) as { status?: unknown; inbox?: { nextTurn?: unknown; nextStep?: unknown } } | undefined
+      if (agent === undefined) return true
+      const inbox = agent.inbox
+      return agent.status === 'idle' &&
+        inbox !== undefined && Array.isArray(inbox.nextTurn) && Array.isArray(inbox.nextStep) &&
+        inbox.nextTurn.length + inbox.nextStep.length === 0
+    },
+    accept: itemId => acceptTodo(itemId, todoAcceptDeps(), 'auto'),
+    log: reason => petWarn(`dsh-pet ledger: ${reason}`),
+  })
+  scheduleTodoAutoAccept = work => {
+    // Let the turn end / registration finish settling the agent status first.
+    const timer = setTimeout(() => { void todoAutoAccepter.sweep(work) }, 1_500)
+    ;(timer as { unref?: () => void }).unref?.()
+  }
+  ctx.effect(
+    () =>
+      ctx.on('session/event', (session: { id: unknown }, event: { type: string }) => {
+        if (event?.type !== 'turn/end') return
+        const work = String(session?.id)
+        if (locusRepository.listPairingsOfWork(work).some(main => main.status === 'active')) scheduleTodoAutoAccept(work)
+      }),
+    'dsh-pet: auto-accept open todos when the work session is idle',
+  )
 
   const locusManagement = createLocusManagementPort({
     repository: {

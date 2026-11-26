@@ -1,0 +1,23 @@
+## 1. 状态判定
+
+- [x] 1.1 `extractWorkTurns` 记录轮次来源（人工 / 待办跟进）、边界异常和进行中轮次来源
+- [x] 1.2 `classifyWorkStatus` 三值状态；`queuedInputHasHuman`；`readLive` 返回 `humanQueued`
+- [x] 1.3 记录中的待办跟进标为「待办跟进」；工具描述更新
+
+## 2. 提示词
+
+- [x] 2.1 `LOCUS_ANSWER_PROCEDURE` 第 4 步与代查跳步
+- [x] 2.2 子会话 `INFO_EXCHANGE_RULE` 与 `INTENT_TRIAGE_GUIDANCE` 的代查回退和自动受理表述
+- [x] 2.3 协作空间 purpose 文案
+
+## 3. 自动受理
+
+- [x] 3.1 `FOLLOW_UP_HEADER` / `isFollowUpText`；跟进正文区分来源
+- [x] 3.2 `createTodoAutoAccepter`
+- [x] 3.3 在 `index.ts` 接线：登记后、工作会话 `turn/end` 后触发
+
+## 4. 验证
+
+- [x] 4.1 单测：`locus-work-history`、`locus-ask-first`、`ledger-prompt`、`ledger-track-feedback`、新增 `todo-auto-accept`
+- [ ] 4.2 主 checkout `dsh build` 后现场验收：工作会话处理待办时群里提问能转问；空闲时登记的待办被自动受理
+- [ ] 4.3 归档时把 delta 合入 `openspec/specs/`

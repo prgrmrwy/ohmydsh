@@ -132,7 +132,10 @@ describe('子会话判定请求意图并据此选择结局：规则文本', () =
     const clause = infoClause()
     // The answer goes out through the one finish tool, and answering never registers a todo.
     expect(clause).toContain('answer by calling `pet_locus_finish` with outcome `reply`')
-    expect(clause).not.toContain('pet_locus_track')
+    // A todo appears only as the fallback when the child cannot see the content
+    // and the work session is busy with a person (`locus-dispatch-idle-work`).
+    expect(clause.split('pet_locus_track').length - 1).toBe(1)
+    expect(clause).toMatch(/cannot see the content[\s\S]*parent again answers "请自查"[\s\S]*`pet_locus_track`/)
     // Questions that need no project facts are answered directly, without asking the parent.
     expect(clause).toContain('needs no project facts')
   })

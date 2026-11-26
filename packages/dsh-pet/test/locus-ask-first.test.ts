@@ -606,11 +606,12 @@ describe('主会话找答案顺序的规则文本', () => {
     return { question: textOf(sends[0]!), briefing: briefing() }
   }
 
-  it('spec Scenario "工作会话忙时只读记录不打扰"', async () => {
+  it('spec Scenario "有人与工作会话交互时只读记录不打扰"', async () => {
     const { question, briefing: opening } = await surfaces()
     for (const text of [question, opening]) {
-      expect(text).toMatch(/状态为"忙"或"unknown"[\s\S]*不要向工作会话发任何协作消息/)
+      expect(text).toMatch(/状态为"busy"（有人正在与工作会话交互）或"unknown"（未知）：不要向工作会话发任何协作消息/)
       expect(text).toContain('工作会话没有相关记录，请自查')
+      expect(text).toContain('附一句原因')
     }
   })
 
@@ -618,15 +619,23 @@ describe('主会话找答案顺序的规则文本', () => {
     const { question, briefing: opening } = await surfaces()
     for (const text of [question, opening]) {
       expect(text).toContain('"unknown"（未知）')
-      expect(text).toMatch(/"unknown"（未知）[^\n]*按忙处理/)
+      expect(text).toMatch(/"unknown"（未知）：不要向工作会话发任何协作消息/)
     }
   })
 
-  it('spec Scenario "工作会话空闲时直接问"', async () => {
+  it('spec Scenario "工作会话空闲时请它代查"', async () => {
     const { question, briefing: opening } = await surfaces()
     for (const text of [question, opening]) {
-      expect(text).toMatch(/"idle"（空闲）[\s\S]*先以 `locus_reply_child` 回复子会话"已转问工作会话"[\s\S]*再经 dsh-collab 向工作会话提问/)
+      expect(text).toMatch(/"idle"（空闲：没有人在与工作会话交互；它正在处理待办或协作消息也算空闲[\s\S]*先以 `locus_reply_child` 回复子会话"已转问工作会话"[\s\S]*再经 dsh-collab 请工作会话回答[\s\S]*用自己的权限去查证/)
       expect(text).toContain('默认只要业务口径')
+      expect(text).toContain('不要因为你自己只读、或当前上下文里没有内容就直接回复"请自查"')
+    }
+  })
+
+  it('spec Scenario "子会话自查看不到后请求代查"', async () => {
+    const { question, briefing: opening } = await surfaces()
+    for (const text of [question, opening]) {
+      expect(text).toMatch(/已自查但看不到[\s\S]*跳过第 2、3 步，直接按第 4 步的状态处理/)
     }
   })
 

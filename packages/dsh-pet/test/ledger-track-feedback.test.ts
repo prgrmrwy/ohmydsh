@@ -32,7 +32,7 @@ describe('待办登记后的回复如实且登记失败反馈可执行', () => {
     ]) expect(INTENT_TRIAGE_GUIDANCE).toContain(phrase)
     // The retired request-execution path can no longer be offered as a way to start the work.
     expect(INTENT_TRIAGE_GUIDANCE).not.toContain('pet_locus_request_execution')
-    expect(INTENT_TRIAGE_GUIDANCE).toContain('only the owner or the work main session can start')
+    expect(INTENT_TRIAGE_GUIDANCE).toContain('started automatically when nobody is interacting with the work main session')
   })
 
   it('未确认路径不作为事实', () => {

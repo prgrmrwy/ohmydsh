@@ -21,6 +21,7 @@ import { endpointKeyOf, type LocusEndpoint } from '../locus/aggregate.js'
 import type { LocusResolvedRowV20 } from '../locus/contract-v20.js'
 import type { LocusCollab } from './locus-collab.js'
 import { WORK_MEMBER, locusIdentity } from './naming.js'
+import { isFollowUpText } from '../ledger/dispatch.js'
 
 /** The slice of the official `subagents` service these tools use. */
 export interface SubagentMessenger {
@@ -223,8 +224,9 @@ export const LOCUS_ANSWER_PROCEDURE: string = [
   '2. 调用 `locus_work_history`（不带参数）读配对工作会话最近 3 轮对话；有答案就据此回复，不再搜索。',
   '3. 仍没有：调用 `locus_work_history` 带一个关键词，只搜索一次。',
   '4. 仍没有答案：看 `locus_work_history` 返回的状态。',
-  '   - 状态为"idle"（空闲）：先以 `locus_reply_child` 回复子会话"已转问工作会话"，再经 dsh-collab 向工作会话提问（注明默认只要业务口径）；收到答复后再用 `locus_reply_child` 转给子会话。',
-  '   - 状态为"忙"或"unknown"（未知），一律按忙处理：不要向工作会话发任何协作消息，直接以 `locus_reply_child` 回复子会话"工作会话没有相关记录，请自查"。',
+  '   - 状态为"idle"（空闲：没有人在与工作会话交互；它正在处理待办或协作消息也算空闲，你的提问会排在其后）：先以 `locus_reply_child` 回复子会话"已转问工作会话"，再经 dsh-collab 请工作会话回答；它的记录里没有时，请它用自己的权限去查证（只读核查，不做改动），并注明默认只要业务口径；收到答复后再用 `locus_reply_child` 转给子会话。不要因为你自己只读、或当前上下文里没有内容就直接回复"请自查"。',
+  '   - 状态为"busy"（有人正在与工作会话交互）或"unknown"（未知）：不要向工作会话发任何协作消息，以 `locus_reply_child` 回复子会话"工作会话没有相关记录，请自查"，并附一句原因（有人正在与工作会话交互 / 读不到工作会话状态）。',
+  '子会话注明"已自查但看不到"（没有权限、登不上目标机器、项目里没有资料）并请工作会话代查时：跳过第 2、3 步，直接按第 4 步的状态处理。',
   '',
   '【答复义务】处理一次询问的回合结束前必须以 `locus_reply_child` 给出答案、无记录或已转问之一；不能不答复就结束回合。',
   '',
@@ -475,10 +477,17 @@ export function redactCredentials(text: string): string {
     .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, run => (/\d/.test(run) && /[A-Za-z]/.test(run) ? REDACTED : run))
 }
 
-/** One counted (human-opened) turn of the work session. */
+/**
+ * Who opened a counted turn: a person, or a Pet todo follow-up (injected as a
+ * `user` message, recognised by its fixed header; `locus-dispatch-idle-work`).
+ */
+export type WorkTurnOrigin = 'human' | 'todo'
+
+/** One counted (user-sourced) turn of the work session. */
 interface WorkHistoryTurn {
   readonly turn: number
-  /** The human's text blocks of the turn (steers included), joined. */
+  readonly origin: WorkTurnOrigin
+  /** The user-sourced text blocks of the turn (steers included), joined. */
   readonly input: string
   /** The final assistant text; absent when the turn has none or is still running. */
   readonly final: string | undefined
@@ -490,6 +499,30 @@ interface WorkHistoryExtraction {
   readonly turns: readonly WorkHistoryTurn[]
   /** Every turn start was matched by its end, in order, and none is still running. */
   readonly settled: boolean
+  /** A turn boundary did not match (overlapping starts, stray end): the log is not trustworthy. */
+  readonly malformed: boolean
+  /**
+   * Who opened the trailing still-running turn: `human`, `todo`, or `other`
+   * (collaboration wake-up, settlement notice, unknown source); undefined when
+   * no turn is running.
+   */
+  readonly openOrigin: WorkTurnOrigin | 'other' | undefined
+}
+
+/**
+ * Whether queued inbox input contains anything a person sent. Fails closed:
+ * an item whose source cannot be read counts as human (busy).
+ */
+export function queuedInputHasHuman(items: readonly unknown[]): boolean {
+  return items.some(item => {
+    const record = asRecord(item)
+    if (record === undefined) return true
+    const message = asRecord(record.message) ?? record
+    const kind = asRecord(message.source)?.kind
+    if (typeof kind !== 'string') return true
+    if (kind !== 'user') return false
+    return !isFollowUpText(textBlocks(message.content).join('\n'))
+  })
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -512,9 +545,12 @@ const textBlocks = (content: unknown): readonly string[] =>
 function extractWorkTurns(events: readonly WorkHistoryEvent[]): WorkHistoryExtraction {
   const turns: WorkHistoryTurn[] = []
   let settled = true
+  let malformed = false
+  let openOrigin: WorkTurnOrigin | 'other' | undefined
   let current: {
     turn: number
     firstSource: string | undefined
+    origin: WorkTurnOrigin
     inputs: string[]
     lastText: string | undefined
     toolAfterLastText: boolean
@@ -524,6 +560,7 @@ function extractWorkTurns(events: readonly WorkHistoryEvent[]): WorkHistoryExtra
     if (current.firstSource === 'user') {
       turns.push({
         turn: current.turn,
+        origin: current.origin,
         input: current.inputs.join('\n'),
         final: done && !current.toolAfterLastText ? current.lastText : undefined,
         done,
@@ -534,10 +571,10 @@ function extractWorkTurns(events: readonly WorkHistoryEvent[]): WorkHistoryExtra
   for (const event of events) {
     const data = asRecord(event.data)
     if (event.type === 'turn/start') {
-      if (current !== undefined) { settled = false; close(true) }
-      current = { turn: Number(data?.turn), firstSource: undefined, inputs: [], lastText: undefined, toolAfterLastText: false }
+      if (current !== undefined) { settled = false; malformed = true; close(true) }
+      current = { turn: Number(data?.turn), firstSource: undefined, origin: 'human', inputs: [], lastText: undefined, toolAfterLastText: false }
     } else if (event.type === 'turn/end') {
-      if (current === undefined || current.turn !== Number(data?.turn)) settled = false
+      if (current === undefined || current.turn !== Number(data?.turn)) { settled = false; malformed = true }
       else close(true)
     } else if (current === undefined) {
       continue
@@ -547,7 +584,10 @@ function extractWorkTurns(events: readonly WorkHistoryEvent[]): WorkHistoryExtra
         if (current.firstSource === undefined) current.firstSource = ''
         continue
       }
-      if (current.firstSource === undefined && !WORK_HISTORY_INJECTION_SOURCES.includes(kind)) current.firstSource = kind
+      if (current.firstSource === undefined && !WORK_HISTORY_INJECTION_SOURCES.includes(kind)) {
+        current.firstSource = kind
+        if (kind === 'user' && isFollowUpText(textBlocks(data?.content).join('\n'))) current.origin = 'todo'
+      }
       if (kind === 'user') current.inputs.push(...textBlocks(data?.content))
     } else if (event.type === 'assistant/message') {
       const content = asRecord(data?.message)?.content
@@ -561,12 +601,41 @@ function extractWorkTurns(events: readonly WorkHistoryEvent[]): WorkHistoryExtra
   }
   if (current !== undefined) {
     settled = false
+    openOrigin = current.firstSource === 'user' ? current.origin : 'other'
     close(false)
   }
-  return { turns, settled }
+  return { turns, settled, malformed, openOrigin }
 }
 
-export type WorkHistoryStatus = 'idle' | 'unknown'
+/**
+ * `idle`: nobody is interacting with the work session — no running human turn
+ * and no human message queued (a running todo follow-up or collaboration turn
+ * still counts as idle: a question queues behind it). `busy`: a human turn is
+ * running or a human message is queued. `unknown`: the state cannot be proven.
+ */
+export type WorkHistoryStatus = 'idle' | 'busy' | 'unknown'
+
+const STATUS_NOTE: Readonly<Record<WorkHistoryStatus, string>> = {
+  idle: '（没有人在与它交互：没有进行中的人工轮次，队列里也没有人发的消息；它可能正在处理待办或协作消息，你的提问会排在其后。只是读取时刻的快照）',
+  busy: '（有人正在与它交互：有进行中的人工轮次或队列里有人发的消息；不要打扰工作会话）',
+  unknown: '（读不到可靠状态，按忙处理，不要打扰工作会话）',
+}
+
+/** Classify the work session from its log plus, when in memory, its queued input. */
+export function classifyWorkStatus(
+  extraction: Pick<WorkHistoryExtraction, 'malformed' | 'openOrigin'>,
+  live: { readonly humanQueued: boolean | undefined } | undefined,
+): WorkHistoryStatus {
+  if (extraction.malformed) return 'unknown'
+  if (live === undefined) {
+    // Not in memory: DSH unloads idle sessions, so a closed log is idle; an
+    // open turn in a log nobody is running cannot be proven either way.
+    return extraction.openOrigin === undefined ? 'idle' : 'unknown'
+  }
+  if (extraction.openOrigin === 'human') return 'busy'
+  if (live.humanQueued === undefined) return 'unknown'
+  return live.humanQueued ? 'busy' : 'idle'
+}
 
 /** The dependencies of `locus_work_history`; the Host wires them in `index.ts`. */
 export interface LocusWorkHistoryDeps {
@@ -574,10 +643,10 @@ export interface LocusWorkHistoryDeps {
   pairedWorkSessionOf(locusMainSessionId: string): string | undefined
   /**
    * The work session's events when it is in Host memory (undefined when it is
-   * not). `inboxPending` is whether input is queued; undefined when the queue
-   * could not be read.
+   * not). `humanQueued` is whether queued input contains a human message
+   * (`queuedInputHasHuman`); undefined when the queue could not be read.
    */
-  readLive(workSessionId: string): { readonly events: readonly WorkHistoryEvent[]; readonly inboxPending: boolean | undefined } | undefined
+  readLive(workSessionId: string): { readonly events: readonly WorkHistoryEvent[]; readonly humanQueued: boolean | undefined } | undefined
   /** Cold read through the official session query; throws on any failure and releases its lease itself. */
   readCold(workSessionId: string): Promise<readonly WorkHistoryEvent[]>
 }
@@ -616,23 +685,20 @@ export async function readWorkHistory(
   if (work === undefined) return { ok: false, status: 'unknown', reason: 'not-paired' }
 
   let events: readonly WorkHistoryEvent[]
-  let inMemory = false
-  let inboxPending: boolean | undefined
   let live: ReturnType<LocusWorkHistoryDeps['readLive']>
   try { live = deps.readLive(work) } catch { live = undefined }
   if (live !== undefined) {
-    inMemory = true
     events = live.events
-    inboxPending = live.inboxPending
   } else {
     try { events = await deps.readCold(work) } catch { return { ok: false, status: 'unknown', reason: 'read-failed' } }
   }
 
-  const { turns, settled } = extractWorkTurns(events)
-  const status: WorkHistoryStatus = inMemory && settled && inboxPending === false ? 'idle' : 'unknown'
+  const extraction = extractWorkTurns(events)
+  const { turns } = extraction
+  const status = classifyWorkStatus(extraction, live === undefined ? undefined : { humanQueued: live.humanQueued })
   const header = [
     WORK_HISTORY_PREFIX,
-    `工作会话状态：${status}${status === 'idle' ? '（在内存中、没有进行中的轮次、输入队列为空；只是读取时刻的快照）' : '（按忙处理，不要打扰工作会话）'}`,
+    `工作会话状态：${status}${STATUS_NOTE[status]}`,
   ]
 
   let truncated = false
@@ -662,9 +728,10 @@ export async function readWorkHistory(
     const finished = turns.filter(turn => turn.done).slice(-WORK_HISTORY_RECENT_TURNS)
     const running = turns.filter(turn => !turn.done).slice(-1)
     for (const turn of [...finished, ...running]) {
+      const label = turn.origin === 'todo' ? '待办跟进' : '人工输入'
       const ok = turn.done
-        ? push(`\n轮次 #${turn.turn}\n${segment('人工输入', turn.input)}\n${segment('最终回复', turn.final)}`)
-        : push(`\n轮次 #${turn.turn}（进行中）\n${segment('人工输入', turn.input)}`)
+        ? push(`\n轮次 #${turn.turn}\n${segment(label, turn.input)}\n${segment('最终回复', turn.final)}`)
+        : push(`\n轮次 #${turn.turn}（进行中）\n${segment(label, turn.input)}`)
       if (!ok) break
     }
     if (body.length === 0) body.push('\n（没有已结束的人工轮次）')
@@ -672,7 +739,8 @@ export async function readWorkHistory(
     const lowered = needle.toLowerCase()
     let hits = 0
     scan: for (const turn of [...turns].reverse()) {
-      const fields: Array<[string, string | undefined]> = [[turn.done ? '人工输入' : '进行中，人工输入', turn.input], ['最终回复', turn.final]]
+      const inputLabel = turn.origin === 'todo' ? '待办跟进' : '人工输入'
+      const fields: Array<[string, string | undefined]> = [[turn.done ? inputLabel : `进行中，${inputLabel}`, turn.input], ['最终回复', turn.final]]
       for (const [label, raw] of fields) {
         if (raw === undefined) continue
         const text = redactCredentials(raw)
