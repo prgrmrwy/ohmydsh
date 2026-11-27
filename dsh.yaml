@@ -265,6 +265,12 @@ customizations:
     enabled: true
     brief: 移除 DSH 插件的标准流程(删 manifest 条目 → build 卸载 → 询问重启)
     note: '自研流程 skill:从 dsh.yaml 删除整条目(不是 enabled:false)及对应 patches/<id>.yml,dsh build 卸载后询问是否重启;不擅自重启;重启前卸载不生效,属残留态而非失败。升级复核:sync 的卸载语义变化时同步 SKILL.md。移除:enabled:false → dsh build。'
+  # 自研 skill:手机照片按「地名平铺」规则导入 NAS 共享空间
+  - id: phone-import-nas
+    type: skill
+    enabled: true
+    brief: 手机照片导入 NAS(地名平铺/去重/跳过截图/清单回滚)
+    note: '自研 skill,2026-11-28 手机相册一次性重构后固化。scripts/phone_import.py 在 NAS 上跑(python3.8 + exiv2 0.27.5):有 GPS→/volume1/photo/<地名>/ 一层平铺,无 GPS→手机杂项/<手机来源目录>/,截图跳过,库内与批内按 sha256 去重,地名靠库内已有照片 GPS 就近 30km 推断(新地方必须问用户,不自行命名)。默认 copy 不删源,产物 manifest/report/rollback/screenshots 存 /volume1/backup/phonemig/import-<ts>/。回滚只处理 copy/move 行并校验字节数,dup 行永不删除(2026-11-28 隔离测试中因旧回滚脚本误删库内 2 个原文件后修复);测试必须用隔离假库,禁止拿真实 /volume1/photo 当试验田。不联网、不新增依赖、不重启 Host。升级复核:Photos 索引语义或 exiv2 行为变化时回归。移除:enabled:false → dsh build。'
   # 第三方 Skill 的 DSH 按需适配:只有用户显式调用时才启用该会话的 ADHD 友好输出模式
   - id: i-have-adhd
     type: skill
