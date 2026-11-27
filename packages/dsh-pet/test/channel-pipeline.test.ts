@@ -334,6 +334,96 @@ describe('unified locus precedence', () => {
     expect(f.dispatched).toEqual([])
   })
 
+  describe('stopped-entry receipts (change locus-rebind-and-workspace-flag)', () => {
+    async function stoppedPipeline() {
+      const f = await fixture()
+      harness = f.harness
+      const handle = vi.fn(async () => ({ kind: 'ignored' as const, reason: 'retired-endpoint' }))
+      const pipeline = new InboundPipeline({
+        repository: f.harness.repository,
+        coordinator: f.coordinator,
+        client: f.client,
+        locator: { locate: () => '/should-not-be-read' },
+        watermark: () => 1000,
+        locusController: { handle },
+        locusAuthorization: () => 'retired',
+      })
+      const replyTo = (id: string): string => {
+        const call = (f.client.reply as ReturnType<typeof vi.fn>).mock.calls.find(([messageId]) => messageId === id)
+        return String(call?.[1] ?? '')
+      }
+      return { f, pipeline, replyTo }
+    }
+
+    it('a stopped group entry is told it can restart with -w, restore the old session, or rebind to another work session', async () => {
+      const { pipeline, replyTo } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s1', content: '@小小芒果 看看这个' }))
+      const text = replyTo('om_s1')
+      // The new way out (owner decision 2026-11-27).
+      expect(text).toContain('-w <工作区名> <工作要求>')
+      expect(text).toContain('新建工作会话')
+      expect(text).toContain('/bind')
+      expect(text).toContain('原来那个会话')
+      expect(text).toContain('其它工作会话')
+      expect(text).toContain('换绑')
+      expect(text).toContain('只读')
+      // The one-sided old wording.
+      expect(text).not.toContain('加原来那个会话的 id 前缀')
+      expect(text).not.toContain('没有生效')
+    })
+
+    it('a stopped topic entry says a topic can only re-enable the same session and the rest is done in the group chat; it never offers -w', async () => {
+      const { pipeline, replyTo } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s2', thread_id: 'omt_1', content: '@小小芒果 接着看' }))
+      const text = replyTo('om_s2')
+      expect(text).toContain('/bind')
+      expect(text).toContain('群聊')
+      expect(text).not.toContain('绑到其它工作会话即换绑')
+      expect(text).not.toContain('-w')
+    })
+
+    it.each([
+      ['spaced', '@小小芒果 -w assistant 请在 178 上建一个文件'],
+      ['glued to the mention (field case)', '@小小芒果-w assistant 请在 178 上建一个文件'],
+      ['long form', '@小小芒果 --workspace=assistant 请在 178 上建一个文件'],
+    ])('a -w message (%s) in a stopped TOPIC says -w did not take effect and points to the group chat', async (_name, content) => {
+      const { pipeline, replyTo, f } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s3', thread_id: 'omt_1', content }))
+      const text = replyTo('om_s3')
+      expect(text).toContain('-w')
+      expect(text).toContain('没有生效')
+      expect(text).toContain('话题内不能')
+      expect(text).toContain('群聊')
+      expect(text).toContain('/bind')
+      expect(f.dispatched).toEqual([])
+    })
+
+    it.each([
+      ['no workspace name', '@小小芒果 -w'],
+      ['no work request', '@小小芒果 -w assistant'],
+    ])('a malformed -w (%s) on a stopped group entry says -w did not take effect, gives the usage, and still lists the ways out', async (_name, content) => {
+      const { pipeline, replyTo } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s3b', content }))
+      const text = replyTo('om_s3b')
+      expect(text).toContain('没有生效')
+      expect(text).toContain('-w <工作区名> <工作要求>')
+      expect(text).toContain('/bind')
+      expect(text).toContain('其它工作会话')
+    })
+
+    it('an ordinary message in a topic does not mention -w', async () => {
+      const { pipeline, replyTo } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s4', thread_id: 'omt_1', content: '@小小芒果 看看这个' }))
+      expect(replyTo('om_s4')).not.toContain('-w')
+    })
+
+    it('a non-allowlisted member still gets no receipt', async () => {
+      const { pipeline, f } = await stoppedPipeline()
+      await pipeline.handleLine(groupLine({ message_id: 'om_s5', sender_id: STRANGER, content: '@小小芒果 -w assistant 看看' }))
+      expect(f.client.reply).not.toHaveBeenCalled()
+    })
+  })
+
   it('maps an admitted control result without creating legacy work', async () => {
     const f = await fixture()
     harness = f.harness

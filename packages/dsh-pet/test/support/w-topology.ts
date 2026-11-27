@@ -208,6 +208,8 @@ export interface TopologyOptions {
   /** M session ids the Host reports as unusable (archived/missing). */
   readonly unusableMains?: readonly string[]
   readonly defaultWorkspace?: string
+  /** Workspaces the Host can resolve by id (a `-w` selection). Default: proj-1..proj-3 and the default workspace. */
+  readonly workspaces?: readonly string[]
 }
 
 export class Topology {
@@ -278,11 +280,11 @@ export class Topology {
     return this.provisioningIds.map(id => (this.repository as unknown as LocusRepositoryV20).getOperation(id)?.phase ?? 'missing')
   }
   /** Give the chat a `current` Delivery (queued / running / finishing count the same). */
-  async setCurrent(chatId: string): Promise<void> {
+  async setCurrent(chatId: string, threadId?: string): Promise<void> {
     if (!this.isReal) { this.fakeRepo().currentChats.add(chatId); return }
     const repo = this.repository as unknown as LocusRepositoryV20
-    const group = repo.getRow({ chatId })
-    if (group === undefined) throw new Error(`no group row for ${chatId}`)
+    const group = repo.getRow(threadId === undefined ? { chatId } : { chatId, threadId })
+    if (group === undefined) throw new Error(`no row for ${chatId}${threadId === undefined ? '' : `/${threadId}`}`)
     const correlation = { endpoint: group.endpoint, locusId: group.locusId, sessionId: group.sessionId }
     const messageId = `current-${++this.currentSeq}`
     await repo.acceptDelivery({ ...correlation, messageId, senderOpenId: 'ou_owner', text: 'x', acceptedAt: 1 } as never)
@@ -317,6 +319,9 @@ export class Topology {
         return s
       },
       resolveDefaultWorkspace: async () => ({ id: this.options.defaultWorkspace ?? 'default-ws' }),
+      resolveWorkspaceById: async id => (
+        [...(this.options.workspaces ?? ['proj-1', 'proj-2', 'proj-3']), this.options.defaultWorkspace ?? 'default-ws'].includes(id) ? { id } : undefined
+      ),
       createMainSession: async input => {
         const id = `auto-W${++this.seq}`
         this.created.push({ kind: 'work', id })

@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { sourceOf } from '../locus/doc-endpoint.js'
 import { LocusResolutionError } from '../locus/resolution.js'
-import { LocusControllerError } from '../locus/controller.js'
+import { LocusControllerError, workspaceConflictText } from '../locus/controller.js'
 import type { DeliveryDocComment } from '../locus/delivery.js'
 import type { LocusMediaPort } from './media.js'
 import {
@@ -163,8 +163,11 @@ export type NormalizedLocusAdmission =
       readonly message: NormalizedLocusMessage
       // Reference the single source rather than restating the union: a local
       // copy here is what let `unusable` be admitted and then rejected.
-      readonly authorization: AdmittableLocusAuthorization
+      // `retired` only together with `stoppedRestart` (a `-w` on a stopped group body).
+      readonly authorization: AdmittableLocusAuthorization | 'retired'
       readonly needsInitialization: boolean
+      /** The owner asked to start a stopped group body again in the selected workspace. */
+      readonly stoppedRestart?: true
     }
   | {
       readonly kind: 'control'
@@ -215,6 +218,12 @@ export interface EnsureLocusForDeliveryInput {
   readonly messageId: string
   readonly signal: AbortSignal
   readonly workspaceId?: string
+  /**
+   * The owner's `-w` on a STOPPED group body: the stopped row may be handed to
+   * provisioning to start again in `workspaceId`. Absent, a stopped row stays
+   * terminal. Provisioning re-checks the row's state itself.
+   */
+  readonly fromStopped?: true
 }
 
 /**
@@ -866,14 +875,16 @@ export function admitNormalizedLocusEvent(
   if (decision.command !== undefined) {
     return { kind: 'control', message, command: decision.command, authorization: decision.authorization }
   }
-  if (!isAdmittableAuthorization(decision.authorization)) {
+  const stoppedRestart = decision.stoppedRestart === true && decision.authorization === 'retired'
+  if (!stoppedRestart && !isAdmittableAuthorization(decision.authorization)) {
     return { kind: 'rejected', reason: 'authorization-unresolved' }
   }
   return {
     kind: 'accepted',
     message,
-    authorization: decision.authorization,
+    authorization: decision.authorization as AdmittableLocusAuthorization | 'retired',
     needsInitialization: decision.needsInitialization,
+    ...(stoppedRestart ? { stoppedRestart: true as const } : {}),
   }
 }
 
@@ -1395,7 +1406,7 @@ export class LocusChannelController {
       ? await this.firstDocEntry(endpoint.chatId)
       : false
     const deferredSink: { value?: { locusId: string; sessionId: string } } = {}
-    let locus = await this.resolveLocus(endpoint, message, admission.needsInitialization, signal, deferredSink)
+    let locus = await this.resolveLocus(endpoint, message, admission.needsInitialization, signal, deferredSink, admission.stoppedRestart === true)
     if (locus === undefined && deferredSink.value !== undefined) {
       return this.acceptIntoBacklog(endpoint, message, { endpoint, ...deferredSink.value })
     }
@@ -2200,9 +2211,15 @@ export class LocusChannelController {
     needsInitialization: boolean,
     signal: AbortSignal,
     deferredSink?: { value?: { locusId: string; sessionId: string } },
+    stoppedRestart = false,
   ): Promise<ActiveLocus | undefined> {
     let raw: unknown
     let mayEnsure = needsInitialization
+    // Only the owner's `-w` on a stopped group body, and only when the read says
+    // so: the row is `stopped` (or `stopped` under an archived W, which the read
+    // reports as `source-archived`). Provisioning re-reads the row and refuses
+    // anything that is not stopped by then.
+    let fromStopped = false
     try {
       raw = await this.deps.locus.resolveCurrent(endpoint)
       // Existing entries also need the delivery-time main check. A readable
@@ -2213,7 +2230,10 @@ export class LocusChannelController {
       // session. Source archival, owner exit and unknown read failures cannot
       // turn into permission to create a new source or default entry.
       const replaceable = error instanceof LocusResolutionError && error.reason === 'locus-unusable'
-      if (!needsInitialization && !replaceable) {
+      fromStopped = stoppedRestart && message.workspaceName !== undefined
+        && error instanceof LocusResolutionError
+        && (error.reason === 'endpoint-stopped' || error.reason === 'source-archived')
+      if (!needsInitialization && !replaceable && !fromStopped) {
         this.logReason('locus-read-failed', error)
         return undefined
       }
@@ -2241,11 +2261,12 @@ export class LocusChannelController {
         messageId: message.messageId,
         signal,
         ...(workspaceId === undefined ? {} : { workspaceId }),
+        ...(fromStopped ? { fromStopped: true as const } : {}),
       })
       const locus = normalizeActiveLocus(raw, endpoint)
       if (workspaceId !== undefined && locus !== undefined && locus.workspaceId !== workspaceId) {
         const label = await this.deps.workSessionLabel?.(locus) ?? '已有工作会话'
-        throw new LocusControllerError('WORKSPACE_CONFLICT', `该群已由 ${label} 跟进，-w 不能改绑；可在管理面「改绑到其他会话」。`)
+        throw new LocusControllerError('WORKSPACE_CONFLICT', workspaceConflictText(label))
       }
     } catch (error: unknown) {
       this.logReason('locus-bootstrap-failed', error)

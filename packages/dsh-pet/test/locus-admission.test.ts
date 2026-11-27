@@ -310,6 +310,10 @@ describe('workspace selection', () => {
   it('lists workspace selection and the whitespace limitation in help', () => {
     expect(locusHelpText()).toContain('-w <工作区名> <工作要求>')
     expect(locusHelpText()).toContain('标题含空白的工作区请用 /bind')
+    // The help table says what -w does on a stopped group body, and what it never does.
+    expect(locusHelpText()).toContain('已停止的群入口')
+    expect(locusHelpText()).toContain('恢复原会话')
+    expect(locusHelpText()).toContain('先 /unbind')
   })
   it.each(['-w Repo 看下', '--workspace Repo 看下', '--workspace=Repo 看下'])(
     'parses %s while preserving the workspace title', text => {
@@ -342,10 +346,144 @@ describe('workspace selection', () => {
       expect(admitLocusEvent(groupEvent({ content }), context({ authorizedChats: [GROUP] })))
         .toMatchObject({ admit: false, reason: 'control-not-allowed' })
     }
-    expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content: '@Pet -w Repo 看下' }), context({ authorizationState: 'retired' })))
+    // A valid `-w` on a stopped group body is the owner's restart (see the
+    // 'stopped group body' describe below); a malformed one stays refused.
+    expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content: '@Pet -w' }), context({ authorizationState: 'retired' })))
       .toMatchObject({ admit: false, reason: 'retired-endpoint' })
     expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content: '@Pet -w' }), context()))
       .toMatchObject({ admit: true, command: { kind: 'workspace-invalid' } })
+  })
+
+  // Field case 2026-11-27 (change locus-rebind-and-workspace-flag): the platform
+  // rendered the mention with NO space before `-w`. The known display name did
+  // not match (the next char was not whitespace), the `@\S+` fallback swallowed
+  // `<name>-w`, and the selection was silently treated as ordinary text.
+  describe('mention glued to the command (no space after the display name)', () => {
+    const NAME = 'aaa金雷竹批发韩总'
+    const REQUEST = '请在 miao-dev（178）上 home 目录建一个文件 locus-accept-test.txt，内容写 hello'
+
+    it.each([
+      ['-w assistant', { kind: 'workspace', name: 'assistant' }],
+      ['--workspace assistant', { kind: 'workspace', name: 'assistant' }],
+      ['--workspace=assistant', { kind: 'workspace', name: 'assistant' }],
+    ])('parses @name glued to %s', (selection, expected) => {
+      expect(parseLocusControlCommand(`@${NAME}${selection} ${REQUEST}`, [NAME])).toEqual(expected)
+    })
+
+    it('parses glued control commands the same way', () => {
+      expect(parseLocusControlCommand(`@${NAME}/bind abcdef`, [NAME])).toEqual({ kind: 'bind', prefix: 'abcdef' })
+      expect(parseLocusControlCommand(`@${NAME}/unbind`, [NAME])).toEqual({ kind: 'unbind' })
+      expect(parseLocusControlCommand(`@${NAME}/help`, [NAME])).toEqual({ kind: 'help' })
+    })
+
+    it('admits the glued selection, strips it from the work text and keeps mention and request apart', () => {
+      const result = admitLocusEvent(groupEvent({
+        sender_id: OWNER,
+        content: `@${NAME}-w assistant ${REQUEST}`,
+        mentions: [{ id: BOT, name: NAME }],
+      }), context({ authorizedChats: [GROUP] }))
+      expect(result).toMatchObject({ admit: true, workspaceName: 'assistant', text: `@${NAME} ${REQUEST}` })
+      expect(result.admit && result.command).toBeUndefined()
+    })
+
+    it('does not change a normally spaced selection (the mention/request spacing stays as typed)', () => {
+      const result = admitLocusEvent(groupEvent({
+        sender_id: OWNER,
+        content: `@${NAME} -w assistant ${REQUEST}`,
+        mentions: [{ id: BOT, name: NAME }],
+      }), context({ authorizedChats: [GROUP] }))
+      expect(result).toMatchObject({ admit: true, workspaceName: 'assistant', text: `@${NAME} ${REQUEST}` })
+    })
+
+    it('keeps an ASCII name that merely prefixes a longer token as one unknown mention', () => {
+      // `@Pete` is not the known `@Pet`: the boundary rule must not split it.
+      expect(parseLocusControlCommand('@Pete -w Repo 看下', ['Pet'])).toEqual({ kind: 'workspace', name: 'Repo' })
+      // Had `@Pet` been split off, `e -w Repo 看下` would read as ordinary text.
+      expect(parseLocusControlCommand('@Pete /bind abcdef', ['Pet'])).toEqual({ kind: 'bind', prefix: 'abcdef' })
+    })
+
+    it('a glued -w from a non-allowlisted member is still refused, not delivered as a question', () => {
+      expect(admitLocusEvent(groupEvent({
+        content: `@${NAME}-w assistant ${REQUEST}`,
+        mentions: [{ id: BOT, name: NAME }],
+      }), context({ authorizedChats: [GROUP] }))).toMatchObject({ admit: false, reason: 'control-not-allowed' })
+    })
+  })
+})
+
+// Owner decision 2026-11-27 (change locus-rebind-and-workspace-flag): `-w` on a
+// STOPPED group body is the same as on an unbound entry, plus the proof that the
+// owner let go of the old W. Admission lets exactly that through; the controller
+// re-checks every fact before changing anything.
+describe('-w on a stopped group body', () => {
+  const REQUEST = '请在 178 上建一个文件'
+  const stopped = () => context({ authorization: () => 'retired' })
+
+  it('admits an allowlisted -w on a stopped group body as a restart, with the selection stripped from the work text', () => {
+    const result = admitLocusEvent(groupEvent({ sender_id: OWNER, content: `@Pet -w assistant ${REQUEST}` }), stopped())
+    expect(result).toMatchObject({ admit: true, workspaceName: 'assistant', stoppedRestart: true, needsInitialization: false, text: `@Pet ${REQUEST}` })
+    expect(result.admit && result.command).toBeUndefined()
+  })
+
+  it.each([
+    ['glued to the mention', '@Pet-w assistant 请在 178 上建一个文件'],
+    ['long form', '@Pet --workspace=assistant 请在 178 上建一个文件'],
+    ['long form with a space', '@Pet --workspace assistant 请在 178 上建一个文件'],
+  ])('admits the restart when the selection is %s', (_name, content) => {
+    expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content }), stopped()))
+      .toMatchObject({ admit: true, workspaceName: 'assistant', stoppedRestart: true, text: `@Pet ${REQUEST}` })
+  })
+
+  it('also works through the normalized channel admission (accepted, not authorization-unresolved)', () => {
+    expect(admitNormalizedLocusEvent(groupEvent({ sender_id: OWNER, content: `@Pet -w assistant ${REQUEST}` }), stopped()))
+      .toMatchObject({ kind: 'accepted', stoppedRestart: true, needsInitialization: false, message: { workspaceName: 'assistant', text: `@Pet ${REQUEST}` } })
+  })
+
+  it('does not mark an ordinary at, an unbound entry or a serving entry as a restart', () => {
+    expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content: '@Pet 你好' }), stopped()))
+      .toMatchObject({ admit: false, reason: 'retired-endpoint' })
+    for (const authorization of ['uninitialized', 'authorized'] as const) {
+      const result = admitLocusEvent(groupEvent({ sender_id: OWNER, content: `@Pet -w assistant ${REQUEST}` }), context({ authorization: () => authorization }))
+      expect(result).toMatchObject({ admit: true, workspaceName: 'assistant' })
+      expect(result.admit && result.stoppedRestart).toBeUndefined()
+    }
+  })
+
+  it('refuses -w on a stopped topic: a topic cannot move the whole chat', () => {
+    expect(admitLocusEvent(groupEvent({ sender_id: OWNER, thread_id: THREAD, content: `@Pet -w assistant ${REQUEST}` }), stopped()))
+      .toMatchObject({ admit: false, reason: 'retired-endpoint' })
+  })
+
+  it('refuses -w when the endpoint is retired because its W was archived (not an owner exit)', () => {
+    expect(admitLocusEvent(
+      groupEvent({ sender_id: OWNER, content: `@Pet -w assistant ${REQUEST}` }),
+      context({ authorization: () => ({ state: 'retired', reason: 'source-archived' }) }),
+    )).toMatchObject({ admit: false, reason: 'retired-endpoint' })
+  })
+
+  it('refuses a malformed -w on a stopped group body', () => {
+    for (const content of ['@Pet -w', '@Pet -w assistant']) {
+      expect(admitLocusEvent(groupEvent({ sender_id: OWNER, content }), stopped()))
+        .toMatchObject({ admit: false, reason: 'retired-endpoint' })
+    }
+  })
+
+  it('a non-allowlisted member cannot restart a stopped entry', () => {
+    expect(admitLocusEvent(groupEvent({ content: `@Pet -w assistant ${REQUEST}` }), stopped()))
+      .toMatchObject({ admit: false, reason: 'control-not-allowed' })
+  })
+
+  it('derives "stopped" from the durable resolver: a stopped group row restarts, an archived-W row does not', () => {
+    const resolver = (archivedW: boolean) => createDurableLocusAuthorizationResolver(
+      v20Store({ [GROUP]: groupRow('stopped') }),
+      () => archivedW,
+    )
+    const event = groupEvent({ sender_id: OWNER, content: `@Pet -w assistant ${REQUEST}` })
+    // `stopped` outranks an archived W in the resolver, so the owner's restart still works.
+    expect(admitLocusEvent(event, context({ authorization: resolver(true) }))).toMatchObject({ admit: true, stoppedRestart: true })
+    expect(admitLocusEvent(event, context({ authorization: resolver(false) }))).toMatchObject({ admit: true, stoppedRestart: true })
+    const active = createDurableLocusAuthorizationResolver(v20Store({ [GROUP]: groupRow('not-created') }), () => true)
+    expect(admitLocusEvent(event, context({ authorization: active }))).toMatchObject({ admit: false, reason: 'retired-endpoint' })
   })
 })
 

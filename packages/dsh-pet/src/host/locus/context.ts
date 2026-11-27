@@ -158,7 +158,8 @@ const READ_ONLY_LIMIT = '不提供 shell、Skill 或直接 lark-cli 能力，沙
 /** D9 first-delivery note; the tool named is the entry's own history read. */
 export function renderReboundNote(endpoint: { readonly chatId: string }): string {
   const tool = isDocEndpoint(endpoint) ? '`pet_locus_doc_context`' : '`pet_locus_chat_history`'
-  return `本群此前由另一个已归档的会话跟进，那段上下文没有迁移；可以用当前入口的历史读取工具（${tool}）读飞书里的讨论，其它背景请向所有者确认。`
+  // Not "archived": a stopped group can also be rebound off a live session.
+  return `本群此前由另一个会话跟进，那段上下文没有迁移；可以用当前入口的历史读取工具（${tool}）读飞书里的讨论，其它背景请向所有者确认。`
 }
 
 /**

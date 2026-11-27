@@ -79,6 +79,8 @@ export interface LocusProvisioningPort {
     readonly endpoint: LocusEndpoint
     readonly messageId: string
     readonly workspaceId?: string
+    /** The owner's `-w` on a stopped group body: a stopped row goes to provisioning instead of refusing. */
+    readonly fromStopped?: true
     readonly signal: AbortSignal
   }): Promise<ResolvedActiveLocus>
 }
@@ -117,7 +119,7 @@ function toActive(row: LocusRowV20, facts: RowFacts): ResolvedActiveLocus {
     throw new LocusResolutionError(
       row.state === 'stopped' ? 'endpoint-stopped' : 'locus-unusable',
       row.state === 'stopped'
-        ? 'This endpoint was stopped by its owner; a same-W /bind re-enables it.'
+        ? 'This endpoint was stopped by its owner; /bind re-enables it (same W) or, for a group body, rebinds it (another W); an allowlisted -w on a group body starts it again.'
         : `Locus ${row.locusId} cannot serve a delivery: ${disposition.reason}.`,
     )
   }
@@ -147,6 +149,7 @@ export function createLocusResolution(ports: LocusResolutionPorts): {
     readonly endpoint: LocusEndpoint
     readonly messageId: string
     readonly workspaceId?: string
+    readonly fromStopped?: true
     readonly signal: AbortSignal
   }): Promise<ResolvedActiveLocus>
 } {
@@ -239,7 +242,11 @@ export function createLocusResolution(ports: LocusResolutionPorts): {
               workArchived: facts.workArchived,
               mainUnavailable: facts.mainUnavailable,
             })
-            if (disposition.kind !== 'replace') return refuse(error)
+            // The owner's `-w` on a stopped group body is the one more way out of
+            // `stopped`; provisioning re-reads the row and decides (and still
+            // refuses a topic, an active row and a busy chat).
+            const ownerRestart = input.fromStopped === true && row.state === 'stopped' && !('threadId' in row.endpoint)
+            if (disposition.kind !== 'replace' && !ownerRestart) return refuse(error)
           }
         } catch (error) {
           return refuse(error)

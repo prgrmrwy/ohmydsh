@@ -198,13 +198,36 @@ describe('unified locus command dispatcher', () => {
     expect(setAccessMode).not.toHaveBeenCalled()
   })
 
-  it('unbinds the exact endpoint and says a same-W /bind re-enables it', async () => {
+  it('unbinds the exact endpoint and says /bind can restore the old session OR rebind to another one', async () => {
     const { dispatcher, unbindCurrent } = dispatcherWith()
     const result = await send(dispatcher, { kind: 'unbind' })
     expect(result).toMatchObject({ ok: true })
     expect(result.text).toContain('/bind')
     expect(result.text).not.toContain('显式重建')
+    // Both repairs are named: the original session restores, any other work session rebinds.
+    expect(result.text).toContain('原来那个会话')
+    expect(result.text).toContain('其它工作会话')
+    expect(result.text).toContain('换绑')
+    // The old wording promised only a same-session restore.
+    expect(result.text).not.toContain('对同一个会话重新 /bind 即可重新启用')
+    // Owner decision 2026-11-27: `-w <workspace> <request>` is a third way out.
+    expect(result.text).toContain('-w <工作区名> <工作要求>')
+    expect(result.text).toContain('新建工作会话')
     expect(unbindCurrent).toHaveBeenCalledWith({ endpoint: { chatId: ENDPOINT.chatId }, actorId: OWNER })
+  })
+
+  it('a topic /unbind receipt does not promise a rebind the topic cannot do', async () => {
+    const { dispatcher } = dispatcherWith()
+    const result = await dispatcher.dispatch({
+      command: { kind: 'unbind' },
+      endpoint: { chatId: ENDPOINT.chatId, threadId: 'omt_1', key: 'oc-project#omt_1' } as never,
+      senderId: OWNER,
+    })
+    expect(result).toMatchObject({ ok: true })
+    expect(result.text).toContain('重新 /bind')
+    expect(result.text).toContain('群聊')
+    expect(result.text).not.toContain('绑到其它工作会话即换绑')
+    expect(result.text).not.toContain('-w')
   })
 
   it('maps busy control mutations to a deterministic retry receipt', async () => {
@@ -216,13 +239,69 @@ describe('unified locus command dispatcher', () => {
   })
 
   describe('/bind refusals and re-enable', () => {
-    it('跨 W 的 bind 回执指向管理面改绑，不再要求先解除', async () => {
+    it('群本体里跨 W 的 bind 被拒：回执说明先 /unbind 再 /bind 即可换绑（该路径现在成立）', async () => {
       const { dispatcher } = dispatcherWith({
         bind: { bind: async () => { throw Object.assign(new Error('x'), { code: 'EXPLICIT_PARENT_CONFLICT' }) } },
       })
       const result = await send(dispatcher, { kind: 'bind', prefix: 'abcdef' })
       expect(result).toMatchObject({ ok: false, reason: 'explicit-source-locked' })
-      expect(result.text).toBe('该群已由其它会话跟进，不能在这里改绑；原会话归档后可在本入口 /bind 新会话，或在管理面「改绑到其他会话」。')
+      expect(result.text).toContain('/unbind')
+      expect(result.text).toContain('/bind')
+      expect(result.text).toContain('管理面「改绑到其他会话」')
+    })
+
+    it('话题里跨 W 的 bind 被拒：回执说明话题内不能改绑、要在群聊里操作，不说「先 /unbind 本话题」', async () => {
+      const { dispatcher } = dispatcherWith({
+        bind: { bind: async () => { throw Object.assign(new Error('x'), { code: 'EXPLICIT_PARENT_CONFLICT' }) } },
+      })
+      const result = await dispatcher.dispatch({
+        command: { kind: 'bind', prefix: 'abcdef' } as never,
+        endpoint: { chatId: ENDPOINT.chatId, threadId: 'omt_1', key: 'oc-project#omt_1' } as never,
+        senderId: OWNER,
+      })
+      expect(result).toMatchObject({ ok: false, reason: 'explicit-source-locked' })
+      expect(result.text).toContain('话题内不能改绑')
+      expect(result.text).toContain('群聊')
+    })
+
+    it('stopped 群本体换绑到另一个 W：回执写明换绑、旧历史不继承、被一并重置的话题数', async () => {
+      const { dispatcher } = dispatcherWith({
+        bind: { bind: async ({ parentSessionId }: { parentSessionId: string }) => ({
+          ...bindResult(parentSessionId), created: false, reused: false, reenabled: true,
+          rebound: true, reboundCause: 'unbound', reboundResetTopics: 2,
+        }) },
+      })
+      const result = await send(dispatcher, { kind: 'bind', prefix: 'abcdef' })
+      expect(result.text).toContain('已换绑到主会话')
+      expect(result.text).toContain('已 /unbind')
+      expect(result.text).toContain('不继承')
+      expect(result.text).toContain('2 个话题入口')
+      expect(result.text).toContain('只读')
+      // It is not the archived-source receipt.
+      expect(result.text).not.toContain('原来源会话已归档')
+    })
+
+    it('stopped 群本体换绑且没有其它话题：不提话题', async () => {
+      const { dispatcher } = dispatcherWith({
+        bind: { bind: async ({ parentSessionId }: { parentSessionId: string }) => ({
+          ...bindResult(parentSessionId), created: false, reused: false, reenabled: true,
+          rebound: true, reboundCause: 'unbound', reboundResetTopics: 0,
+        }) },
+      })
+      const result = await send(dispatcher, { kind: 'bind', prefix: 'abcdef' })
+      expect(result.text).toContain('已换绑到主会话')
+      expect(result.text).not.toContain('话题入口')
+    })
+
+    it('原 W 已归档的改绑回执保持不变', async () => {
+      const { dispatcher } = dispatcherWith({
+        bind: { bind: async ({ parentSessionId }: { parentSessionId: string }) => ({
+          ...bindResult(parentSessionId), created: false, reused: true, rebound: true, reboundCause: 'archived',
+        }) },
+      })
+      const result = await send(dispatcher, { kind: 'bind', prefix: 'abcdef' })
+      expect(result.text).toContain('已改绑到主会话')
+      expect(result.text).toContain('原来源会话已归档')
     })
 
     it('停止的入口重新绑定同一 W: receipt says re-enabled, read-only', async () => {

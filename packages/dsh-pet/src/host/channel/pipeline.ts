@@ -30,7 +30,7 @@ import type { PetCoordinator } from '../coordinator.js'
 import type { PetRepository } from '../repository.js'
 import type { PetChatBinding } from '../spec.js'
 import type { LocusChannelControllerPort } from './locus-capability.js'
-import { extractLocusEndpoint, type LocusAuthorizationResolver } from '../locus/admission.js'
+import { extractLocusEndpoint, parseLocusControlCommand, type LocusAuthorizationResolver } from '../locus/admission.js'
 import type { LocusChannelEvent, LocusControllerResult } from './locus-controller.js'
 import { scopeKeyOf } from '../../wire.js'
 
@@ -143,11 +143,55 @@ export interface BindCommandPort {
 
 /**
  * The reply for an entry that stopped serving because its owner stopped it
- * (`retired-endpoint` is the admission reason for a `stopped` row, D7). The one
- * repair is a same-W `/bind` inside the entry, which re-enables it in place.
+ * (`retired-endpoint` is the admission reason for a `stopped` row, D7).
+ *
+ * A stopped GROUP BODY has three ways out, all for the owner (allowlist): `-w
+ * <workspace> <request>` starts it again in that workspace (a new work session,
+ * or the old one when it is that workspace's own), `/bind` of the old session
+ * restores it, `/bind` of another work session rebinds it. A TOPIC can only
+ * restore with `/bind` of the same session: the work session belongs to the
+ * whole chat, so the rest happens in the group chat.
+ *
+ * `workspaceSelection` says the message carried `-w`, which must not be dropped
+ * without a word. A well-formed `-w` on a group body never reaches this reply
+ * (admission lets it through), so on a group body it means a MALFORMED `-w`
+ * (`malformed`); in a topic any `-w` does not apply.
  */
-export function renderLocusUnavailableReply(_reason: 'retired-endpoint' = 'retired-endpoint'): string {
-  return '这个入口已停止服务。如需继续，请在本入口 @ 机器人发送 /bind 加原来那个会话的 id 前缀（至少 6 位）重新启用；新启用的入口从只读开始。'
+export function renderLocusUnavailableReply(options: {
+  readonly topic?: boolean
+  readonly workspaceSelection?: 'malformed' | 'valid'
+} = {}): string {
+  if (options.topic === true) {
+    const lead = options.workspaceSelection === undefined
+      ? '这个入口已停止服务。'
+      : '这个入口已停止服务，本次 -w 没有生效（话题内不能用 -w 换工作区，也不能换绑）。'
+    const elsewhere = options.workspaceSelection === undefined
+      ? '要换工作区请在群聊（话题之外）操作'
+      : '要换工作区请在群聊（话题之外）操作：群入口已停止时直接发 -w，仍在服务时先 /unbind'
+    return `${lead}如需继续，请在本话题 @ 机器人发送 /bind 加原来那个会话的 id 前缀（至少 6 位）重新启用；话题内不能换绑到其它会话，${elsewhere}；重新启用后的入口从只读开始。`
+  }
+  const lead = options.workspaceSelection === undefined
+    ? '这个入口已停止服务。'
+    : '这个入口已停止服务，本次 -w 没有生效（用法：-w <工作区名> <工作要求>，两者都不能缺；标题含空白的工作区请用 /bind）。'
+  return `${lead}如需继续，请在本入口 @ 机器人：发送 -w <工作区名> <工作要求>，在该工作区新建工作会话并重新启用（就是原会话所在的工作区时恢复原会话）；或发送 /bind 加会话 id 前缀（至少 6 位）：绑回原来那个会话即恢复，绑到其它工作会话即换绑；重新启用或换绑后的入口都从只读开始。`
+}
+
+/** Whether this message tried `-w` (even malformed), and whether it came from a topic. */
+function stoppedReplyContext(event: LarkInboundEvent): {
+  readonly topic: boolean
+  readonly workspaceSelection?: 'malformed' | 'valid'
+} {
+  const extracted = extractLocusEndpoint(event)
+  const names = (event.mentions ?? []).map(mention => mention.name).filter((name): name is string => typeof name === 'string')
+  const command = parseLocusControlCommand(typeof event.content === 'string' ? event.content : '', names)
+  return {
+    topic: extracted.ok && extracted.endpoint.threadId !== undefined,
+    ...(command.kind === 'workspace-invalid'
+      ? { workspaceSelection: 'malformed' as const }
+      : command.kind === 'workspace'
+        ? { workspaceSelection: 'valid' as const }
+        : {}),
+  }
 }
 
 /**
@@ -273,7 +317,7 @@ export class InboundPipeline {
               event.message_id,
               archived === 'reply'
                 ? renderSourceArchivedReply()
-                : renderLocusUnavailableReply(),
+                : renderLocusUnavailableReply(stoppedReplyContext(event)),
             ).catch(() => undefined)
           }
         }

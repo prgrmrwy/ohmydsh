@@ -174,7 +174,20 @@ export interface CreateLocusControlDispatcherOptions {
 }
 
 export const LOCUS_EXPLICIT_PARENT_CONFLICT_TEXT =
-  '该群已由其它会话跟进，不能在这里改绑；原会话归档后可在本入口 /bind 新会话，或在管理面「改绑到其他会话」。'
+  '该群已由其它会话跟进，不能直接改绑；先在本入口 /unbind，再 /bind 新会话 id 前缀即可换绑（原会话已归档时可直接 /bind，也可在管理面「改绑到其他会话」）。'
+export const LOCUS_EXPLICIT_PARENT_CONFLICT_TOPIC_TEXT =
+  '该群已由其它会话跟进，话题内不能改绑；要换绑请在群聊（话题之外）先 /unbind 再 /bind 新会话（原会话已归档时可直接 /bind，也可在管理面「改绑到其他会话」）。'
+
+/**
+ * What `/unbind` tells the owner. A group body can be restored with its old
+ * session or rebound to another work session; a topic can only restore, because
+ * the work session belongs to the whole chat.
+ */
+export function unbindReceiptText(topic: boolean): string {
+  return topic
+    ? '已停止当前话题入口；既有会话与历史保留，普通 @ 不会自动恢复。在本话题 @ 机器人对同一个会话重新 /bind 即可重新启用；话题内不能换绑到其它会话，要换绑请在群聊（话题之外）操作。'
+    : '已停止当前入口；既有会话与历史保留，普通 @ 不会自动恢复。之后在本入口 @ 机器人：发送 -w <工作区名> <工作要求>，在该工作区新建工作会话并重新启用（就是原会话所在的工作区时恢复原会话）；或发送 /bind 加会话 id 前缀（至少 6 位）：绑回原来那个会话即恢复，绑到其它工作会话即换绑（旧子会话的历史不继承）。'
+}
 export const LOCUS_ACCESS_APPLIED_TEXT = '已更新，下次唤醒时应用并核验；核验失败将拒绝服务。'
 export const LOCUS_DEPRECATED_COMMAND_TEXT = '该命令已不再改变状态，请改用 /access read|full。'
 
@@ -243,13 +256,13 @@ function diagnosticCode(error: unknown): string {
 }
 
 /** The receipt for a failure with a stable, mapped reason; `undefined` when none applies. */
-function mappedControlError(error: unknown): LocusControlDispatchResult | undefined {
+function mappedControlError(error: unknown, topic = false): LocusControlDispatchResult | undefined {
   const code = (error as { code?: unknown } | undefined)?.code
   if (code === 'LOCUS_BUSY') {
     return failure('busy', '当前入口仍有执行中或排队消息，请稍后重试。')
   }
   if (code === 'EXPLICIT_PARENT_CONFLICT') {
-    return failure('explicit-source-locked', LOCUS_EXPLICIT_PARENT_CONFLICT_TEXT)
+    return failure('explicit-source-locked', topic ? LOCUS_EXPLICIT_PARENT_CONFLICT_TOPIC_TEXT : LOCUS_EXPLICIT_PARENT_CONFLICT_TEXT)
   }
   if (code === 'GROUP_UNAVAILABLE' || code === 'TOPIC_UNAVAILABLE') {
     return failure('stopped', '当前入口已停止；在该入口内对同一个会话重新 /bind 即可重新启用。')
@@ -294,8 +307,9 @@ function safeControlError(
   error: unknown,
   commandKind: string,
   log: ((message: string) => void) | undefined,
+  topic = false,
 ): LocusControlDispatchResult {
-  const mapped = mappedControlError(error)
+  const mapped = mappedControlError(error, topic)
   // A whole-W migration was committed before the entry failed (D6): say so, then
   // give the same stable reason. Retrying `/bind` reuses the new M.
   const migrated = (error as { migrationCommitted?: unknown } | null | undefined)?.migrationCommitted
@@ -329,6 +343,12 @@ function bindReceipt(
       : '已为该会话新建 locus 主会话。'
   // A document's /bind always restates who may ask (pet-locus-doc-comments D7).
   const disclosure = (isDoc ? `\n${DOC_ASK_SCOPE_DISCLOSURE}` : '') + `\n${LOCUS_BIND_SHARING_DISCLOSURE}`
+  if (result.rebound === true && result.reboundCause === 'unbound') {
+    const topics = (result.reboundResetTopics ?? 0) > 0
+      ? `同群的 ${result.reboundResetTopics} 个话题入口也改用该会话（同样不继承历史）。`
+      : ''
+    return `${place}已换绑到主会话 ${source}（本入口此前已 /unbind）；旧子会话的历史不继承，下一条消息会创建新的只读子会话。${topics}${disclosure}`
+  }
   if (result.rebound === true) {
     return `${place}已改绑到主会话 ${source}（原来源会话已归档）；下一条消息会创建新的只读子会话。${disclosure}`
   }
@@ -386,10 +406,7 @@ export function createLocusControlDispatcher(
           case 'unbind': {
             const result = await options.exit.unbindCurrent({ endpoint, actorId: request.senderId })
             if (result.state !== 'stopped') return failure('control-failed', '解绑未形成停止标记，已拒绝报告成功。')
-            return {
-              ok: true,
-              text: '已停止当前入口；既有会话与历史保留，普通 @ 不会自动恢复，在本入口对同一个会话重新 /bind 即可重新启用。',
-            }
+            return { ok: true, text: unbindReceiptText(endpoint.threadId !== undefined) }
           }
           case 'access': {
             // Refuse a grant at the door when the global switch is off; going
@@ -417,7 +434,7 @@ export function createLocusControlDispatcher(
             return failure('invalid-command', '控制命令格式无效。')
         }
       } catch (error) {
-        return safeControlError(error, command.kind, options.log)
+        return safeControlError(error, command.kind, options.log, endpoint.threadId !== undefined)
       }
       return failure('invalid-command', '控制命令格式无效。')
     },

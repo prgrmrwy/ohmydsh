@@ -173,8 +173,12 @@ export interface EnsureGroupResult {
   readonly reenabled?: true
   /** `/bind` found the W's M unavailable and migrated the whole W first (D6). */
   readonly migration?: LocusMigrationNote
-  /** The chat was moved off its archived W by this in-entry `/bind` (D6). */
+  /** The chat was moved off its W by this in-entry `/bind` (D6); see {@link reboundCause}. */
   readonly rebound?: true
+  /** Why the chat could move: its W was archived, or the owner had `/unbind`-ed the group body. */
+  readonly reboundCause?: ReboundCause
+  /** How many live (non-stopped) topic rows the move reset along with the group. */
+  readonly reboundResetTopics?: number
 }
 
 export interface EnsureTopicResult {
@@ -188,6 +192,23 @@ export interface EnsureTopicResult {
   /** `/bind` found the W's M unavailable and migrated the whole W first (D6). */
   readonly migration?: LocusMigrationNote
   readonly rebound?: true
+  readonly reboundCause?: ReboundCause
+  readonly reboundResetTopics?: number
+}
+
+/** `archived`: the old W was archived. `unbound`: the owner stopped (`/unbind`) the group body. */
+export type ReboundCause = 'archived' | 'unbound'
+
+/** Owner-facing refusal for a cross-W `/bind` the structure cannot honour (spec D5). */
+export function explicitParentConflictText(label: string, topic: boolean): string {
+  return topic
+    ? `该群已由 ${label} 跟进，话题内不能改绑；要换绑请在群聊（话题之外）先 /unbind 再 /bind 新会话（原会话已归档时可直接 /bind，也可在管理面「改绑到其他会话」）。`
+    : `该群已由 ${label} 跟进，不能直接改绑；先在本入口 /unbind，再 /bind 新会话 id 前缀即可换绑（原会话已归档时可直接 /bind，也可在管理面「改绑到其他会话」）。`
+}
+
+/** Owner-facing refusal when `-w` names another workspace than the bound group's. */
+export function workspaceConflictText(label: string): string {
+  return `该群已由 ${label} 跟进，-w 只用于尚未绑定的入口，不能改绑；要换工作区，请先在群聊里 /unbind 该群的入口，再发 -w <工作区名> <工作要求>（在目标工作区新建工作会话），或 /bind 目标工作区里的工作会话（话题内的入口请在群聊里操作）。`
 }
 
 export interface DefaultQaRequest {
@@ -209,6 +230,13 @@ export interface EnsureEntryRequest {
   readonly threadId?: string
   readonly chatName?: string
   readonly workspaceId?: string
+  /**
+   * The owner's `-w <workspace>` on a STOPPED group body (needs `workspaceId`):
+   * start the entry again in that workspace before the ordinary repair. See
+   * {@link LocusController.ensureEntry}. A request for an entry that is not a
+   * stopped group body ignores it.
+   */
+  readonly fromStopped?: true
 }
 
 export interface EnsureEntryResult {
@@ -217,6 +245,12 @@ export interface EnsureEntryResult {
   readonly created: boolean
   /** The whole-W migration that served this call, when one ran. */
   readonly migration?: LocusMigrationNote
+  /**
+   * Set when a `fromStopped` request started the stopped group body again:
+   * `restored` the old W (the `-w` workspace is its own), or `rebound` the chat
+   * to a NEW W created in the `-w` workspace.
+   */
+  readonly restarted?: 'restored' | 'rebound'
 }
 
 /** `rebindChat` request: the fence is the GROUP row's (D6). */
@@ -225,6 +259,25 @@ export interface RebindChatRequest {
   readonly workSessionId: string
   readonly expectedLocusId: string
   readonly expectedRevision: number
+  /**
+   * Set only by the in-entry `/bind` path: the group row is `stopped` (the
+   * owner's own exit), which stands in for "W archived" as the proof that the
+   * chat may leave its W. The fence on the group row keeps the state it was
+   * read in. The management surface never sets it, so it still needs an
+   * archived W.
+   */
+  readonly fromStoppedGroup?: true
+}
+
+/**
+ * Internal form of the request: the target is a NEW work session that this
+ * operation creates in `createWorkIn.workspaceId`, inside the rebind's own
+ * provisioning operation (so any failure before the commit reclaims it). Only
+ * the stopped-group path builds it, so `fromStoppedGroup` is mandatory.
+ */
+interface RebindToNewWorkRequest extends Omit<RebindChatRequest, 'workSessionId' | 'fromStoppedGroup'> {
+  readonly createWorkIn: { readonly workspaceId: string; readonly chatName?: string }
+  readonly fromStoppedGroup: true
 }
 
 export interface RebindChatResult {
@@ -523,7 +576,7 @@ export class LocusController {
         }
         this.checkWorkspaceLocked(group, request.workspaceId)
         const existing = this.repo.getRow({ chatId, threadId })
-        const reenabled = await this.checkExplicitBindLocked(group, existing, explicit)
+        const reenabled = await this.checkExplicitBindLocked(group, existing, explicit, true)
         if (existing !== undefined) {
           const current = (reenabled ?? existing) as LocusTopicRowV20
           if (reenabled === undefined && !isServing(current)) {
@@ -554,13 +607,14 @@ export class LocusController {
     if (workspaceId === undefined || group.workspaceId === workspaceId) return
     const main = this.repo.findMain(group.locusMainSessionId)
     const label = main === undefined ? '已有工作会话' : shortLocusSessionLabel(main.workSessionId)
-    throw new LocusControllerError('WORKSPACE_CONFLICT', `该群已由 ${label} 跟进，-w 不能改绑；可在管理面「改绑到其他会话」。`)
+    throw new LocusControllerError('WORKSPACE_CONFLICT', workspaceConflictText(label))
   }
 
   private async checkExplicitBindLocked(
     group: LocusGroupRowV20,
     target: LocusRowV20 | undefined,
     explicit: string | undefined,
+    topic = false,
   ): Promise<LocusRowV20 | undefined> {
     if (explicit === undefined) return undefined
     const main = this.repo.findMain(group.locusMainSessionId)
@@ -570,7 +624,7 @@ export class LocusController {
     if (main.workSessionId !== explicit) {
       throw new LocusControllerError(
         'EXPLICIT_PARENT_CONFLICT',
-        `该群已由 ${shortLocusSessionLabel(main.workSessionId)} 跟进，不能在这里改绑；原会话归档后可在本入口 /bind 新会话，或在管理面「改绑到其他会话」。`,
+        explicitParentConflictText(shortLocusSessionLabel(main.workSessionId), topic),
       )
     }
     if (target === undefined || target.state !== 'stopped') return undefined
@@ -729,8 +783,15 @@ export class LocusController {
    * target eligibility, no current Delivery in the chat.
    */
   async rebindChat(request: RebindChatRequest): Promise<RebindChatResult> {
+    return this.rebindChatLocked(request)
+  }
+
+  private async rebindChatLocked(request: RebindChatRequest | RebindToNewWorkRequest): Promise<RebindChatResult> {
     const chatId = requireNonEmpty(request.chatId, 'chatId')
-    const targetId = requireNonEmpty(request.workSessionId, 'workSessionId')
+    const createWorkIn = 'createWorkIn' in request ? request.createWorkIn : undefined
+    const targetId = createWorkIn === undefined
+      ? requireNonEmpty((request as RebindChatRequest).workSessionId, 'workSessionId')
+      : undefined
     return this.withLock(`group:${chatId}`, async () => {
       const group = this.repo.getRow({ chatId })
       if (group === undefined || !isGroupRow(group)) {
@@ -743,27 +804,44 @@ export class LocusController {
       if (oldMain === undefined) {
         throw new LocusControllerError('REPOSITORY_INCONSISTENT', `群 ${chatId} 的 M 没有 locus_mains 配对。`)
       }
-      if (!(await this.isArchivedSession(oldMain.workSessionId))) {
+      // The fence above pins the group row's state: `stopped` here is the state
+      // the in-entry `/bind` read, so it is proof enough that the owner let go.
+      const ownerLetGo = request.fromStoppedGroup === true && group.state === 'stopped'
+      if (!ownerLetGo && !(await this.isArchivedSession(oldMain.workSessionId))) {
         throw new LocusControllerError('INVALID_REQUEST', '原来源会话未归档（或无法证明已归档），不能改绑。')
       }
-      const target = await this.resolveWorkSession(targetId, '改绑目标', 'INVALID_REQUEST')
+      const existingTarget = targetId === undefined ? undefined : await this.resolveWorkSession(targetId, '改绑目标', 'INVALID_REQUEST')
       if (this.repo.hasCurrentDeliveryInChat(chatId)) {
         throw new LocusControllerError('LOCUS_BUSY', '该群有处理中的投递，请空闲后再改绑。')
       }
       // The target W's active M is dead: no @ will ever come on the management
       // path, so migrate the whole W first (retire it, activate a fresh M1).
-      const targetMain = this.repo.findActiveMain(target.id)
-      if (targetMain !== undefined && !(await this.isMainUsable(targetMain))) {
-        const migrated = await this.migrateWholeW(target.id, chatId)
+      const targetMain = existingTarget === undefined ? undefined : this.repo.findActiveMain(existingTarget.id)
+      if (existingTarget !== undefined && targetMain !== undefined && !(await this.isMainUsable(targetMain))) {
+        const migrated = await this.migrateWholeW(existingTarget.id, chatId)
         if (!migrated.migrated && migrated.reason === 'current-delivery') {
           throw new LocusControllerError('LOCUS_BUSY', '目标会话的另一个群有处理中的投递，请稍后再改绑。')
         }
       }
       const provisioningId = `provisioning-${this.id()}`
-      await this.beginProvisioning({ provisioningId, kind: 'rebind', chatId, workSessionId: target.id })
+      await this.beginProvisioning({
+        provisioningId,
+        kind: 'rebind',
+        chatId,
+        ...(existingTarget === undefined ? {} : { workSessionId: existingTarget.id }),
+      })
       const resources: ProvisionedResources = {}
       let published = false
       try {
+        // A new target W is created INSIDE this operation, so a failure before
+        // the commit reclaims it with the rest of what this operation made.
+        const target = existingTarget ?? await this.createAutoWorkSession(
+          provisioningId,
+          chatId,
+          createWorkIn?.chatName,
+          resources,
+          createWorkIn?.workspaceId,
+        )
         const { main, created } = await this.ensureLocusMain(target, provisioningId, resources)
         const result = await this.repo.rebindChat({
           provisioningId,
@@ -791,32 +869,159 @@ export class LocusController {
   }
 
   /**
-   * In-entry `/bind` onto a DIFFERENT work session. Only when the chat's
-   * current W is provably archived does this rebind the chat (the same D6 path
-   * as the management surface, fenced on the group row as read now). Any other
-   * case returns undefined and the caller's ordinary ensure path decides: a
-   * live or unprovable W still refuses with `EXPLICIT_PARENT_CONFLICT`.
+   * In-entry `/bind` onto a DIFFERENT work session. The chat is rebound (the
+   * same D6 path as the management surface, fenced on the group row as read
+   * now) in exactly two cases, each with its own proof that the owner has let
+   * go of the old W:
+   *
+   * - the chat's W is provably archived (any endpoint, group body or topic);
+   * - the GROUP BODY row is `stopped` (the owner's `/unbind`), and this `/bind`
+   *   is issued in the group body. A topic cannot move the whole chat, so a
+   *   topic `/bind` of another W keeps refusing.
+   *
+   * Any other case returns undefined and the caller's ordinary ensure path
+   * decides: a live W with a serving group still refuses with
+   * `EXPLICIT_PARENT_CONFLICT`, before any Host call.
    */
-  async rebindArchivedChatForBind(request: {
+  async rebindChatForBind(request: {
     readonly chatId: string
     readonly workSessionId: string
-  }): Promise<RebindChatResult | undefined> {
+    /** Present when the `/bind` was issued inside a topic. */
+    readonly threadId?: string
+  }): Promise<{ readonly result: RebindChatResult; readonly cause: ReboundCause } | undefined> {
     const chatId = requireNonEmpty(request.chatId, 'chatId')
     const targetId = requireNonEmpty(request.workSessionId, 'workSessionId')
     const group = this.repo.getRow({ chatId })
     if (group === undefined || !isGroupRow(group)) return undefined
     const main = this.repo.findMain(group.locusMainSessionId)
     if (main === undefined || main.workSessionId === targetId) return undefined
-    if (!(await this.isArchivedSession(main.workSessionId))) return undefined
+    const archived = await this.isArchivedSession(main.workSessionId)
+    const unbound = !archived && group.state === 'stopped' && request.threadId === undefined
+    if (!archived && !unbound) return undefined
     // Same refusal vocabulary as an ordinary explicit `/bind` (child session,
     // locus main, archived target), not the management surface's INVALID_REQUEST.
     await this.resolveWorkSession(targetId, '显式 parent')
-    return this.rebindChat({
+    const result = await this.rebindChat({
       chatId,
       workSessionId: targetId,
       expectedLocusId: group.locusId,
       expectedRevision: group.revision,
+      ...(unbound ? { fromStoppedGroup: true as const } : {}),
     })
+    return { result, cause: archived ? 'archived' : 'unbound' }
+  }
+
+  /**
+   * The one explicit `/bind` entry point: move the chat first when it may leave
+   * its W (see {@link rebindChatForBind}), then run the ordinary ensure, which is
+   * then same-W and re-enables a stopped row. The rebind is its own committed
+   * transaction; a failure of the re-enable that follows leaves the group row
+   * `stopped` on the new W (fail closed), and the same `/bind` again converges.
+   */
+  async bindEntry(request: {
+    readonly chatId: string
+    readonly threadId?: string
+    readonly parentSessionId: string
+    readonly chatName?: string
+  }): Promise<EnsureGroupResult | EnsureTopicResult> {
+    const { chatId, threadId, parentSessionId } = request
+    const rebound = await this.rebindChatForBind({
+      chatId,
+      workSessionId: parentSessionId,
+      ...(threadId === undefined ? {} : { threadId }),
+    })
+    const named = request.chatName === undefined ? {} : { chatName: request.chatName }
+    const result = threadId === undefined
+      ? await this.ensureGroup({ chatId, parentSessionId, ...named })
+      : await this.ensureTopic({ chatId, threadId, parentSessionId, ...named })
+    if (rebound === undefined) return result
+    return {
+      ...result,
+      rebound: true as const,
+      reboundCause: rebound.cause,
+      reboundResetTopics: rebound.result.rows.filter(row => 'threadId' in row.endpoint && row.state !== 'stopped').length,
+    }
+  }
+
+  /**
+   * The owner's `-w <workspace>` on a STOPPED group body (owner decision
+   * 2026-11-27): it works like `-w` on an unbound entry, with the owner's own
+   * `/unbind` as the proof that they let go of the old W. It is the same two
+   * steps `/bind` of another W already is, with only the target different:
+   *
+   * - the `-w` workspace is the stopped group's own and its W still exists:
+   *   RESTORE that W by the ordinary same-W re-enable (symmetric with `/bind`
+   *   of the same session; a second W in the same workspace would silently
+   *   orphan the first);
+   * - otherwise create a NEW W in that workspace as part of `rebindChat`
+   *   (`fromStoppedGroup`), then re-enable on it by the same-W re-enable.
+   *
+   * The second step is a separate commit; between them the group row is
+   * `stopped` on the new W, which serves nothing, and the same message again
+   * lands in the first branch, so it converges without a second W.
+   * @returns what was done, or undefined when the entry is not a stopped group
+   * body (nothing is touched, the ordinary repair decides).
+   */
+  private async startStoppedGroup(input: {
+    readonly chatId: string
+    readonly chatName?: string
+    readonly workspaceId: string
+  }): Promise<'restored' | 'rebound' | undefined> {
+    const { chatId, workspaceId } = input
+    const group = this.repo.getRow({ chatId })
+    if (group === undefined || !isGroupRow(group) || group.state !== 'stopped') return undefined
+    try {
+      const oldMain = this.repo.findMain(group.locusMainSessionId)
+      if (oldMain === undefined) {
+        throw new LocusControllerError('REPOSITORY_INCONSISTENT', `群 ${chatId} 的 M 没有 locus_mains 配对。`)
+      }
+      if (group.workspaceId === workspaceId && await this.isRestorableWork(oldMain.workSessionId)) {
+        await this.ensureGroup({ chatId, parentSessionId: oldMain.workSessionId })
+        return 'restored'
+      }
+      const result = await this.rebindChatLocked({
+        chatId,
+        createWorkIn: { workspaceId, ...(input.chatName === undefined ? {} : { chatName: input.chatName }) },
+        expectedLocusId: group.locusId,
+        expectedRevision: group.revision,
+        fromStoppedGroup: true,
+      })
+      const newWork = this.repo.findMain(result.group.locusMainSessionId)
+      if (newWork === undefined) {
+        throw new LocusControllerError('REPOSITORY_INCONSISTENT', `群 ${chatId} 改绑后的 M 没有 locus_mains 配对。`)
+      }
+      await this.ensureGroup({ chatId, parentSessionId: newWork.workSessionId })
+      return 'rebound'
+    } catch (error) {
+      const now = this.repo.getRow({ chatId })
+      if (error instanceof LocusControllerError && now !== undefined && now.state === 'stopped') {
+        throw new LocusControllerError(
+          error.code,
+          `${error.message.replace(/[。.]?$/, '。')}入口仍处于已停止状态，没有服务任何消息；再发一次同样的 -w 消息可重试。`,
+          error,
+        )
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Whether the stopped group's old W can be restored. An archived or missing W
+   * cannot, and the `-w` then builds a new one. A W that cannot be READ is
+   * neither: refusing is the only choice that cannot orphan a live W.
+   */
+  private async isRestorableWork(workSessionId: string): Promise<boolean> {
+    let session: LocusParentSession | undefined
+    try {
+      session = await this.deps.dsh.resolveSession(workSessionId)
+    } catch (error) {
+      throw new LocusControllerError('PARENT_NOT_FOUND', `原会话 ${shortLocusSessionLabel(workSessionId)} 当前无法确认是否可恢复，已停止操作。`, error)
+    }
+    return session !== undefined
+      && session.id === workSessionId
+      && session.parentSessionId === undefined
+      && session.state !== 'archived'
+      && session.state !== 'missing'
   }
 
   // -- stop (D7) -----------------------------------------------------------
@@ -839,6 +1044,23 @@ export class LocusController {
    * - W archived or the owner stopped the entry: refused, never undone here.
    */
   async ensureEntry(request: EnsureEntryRequest): Promise<EnsureEntryResult> {
+    if (request.fromStopped !== true || request.threadId !== undefined) return this.ensureEntryOrdinary(request)
+    const chatId = requireNonEmpty(request.chatId, 'chatId')
+    if (request.workspaceId === undefined) {
+      throw new LocusControllerError('INVALID_REQUEST', '已停止入口的 -w 必须带工作区。')
+    }
+    const restarted = await this.startStoppedGroup({
+      chatId,
+      workspaceId: request.workspaceId,
+      ...(request.chatName === undefined ? {} : { chatName: request.chatName }),
+    })
+    // Either way the entry now goes through the ordinary repair, which also
+    // moves a restored W whose M died onto a new M, and checks the workspace.
+    const ensured = await this.ensureEntryOrdinary(request)
+    return restarted === undefined ? ensured : { ...ensured, restarted }
+  }
+
+  private async ensureEntryOrdinary(request: EnsureEntryRequest): Promise<EnsureEntryResult> {
     const chatId = requireNonEmpty(request.chatId, 'chatId')
     const threadId = request.threadId === undefined ? undefined : requireNonEmpty(request.threadId, 'threadId')
     const endpoint: LocusEndpoint = threadId === undefined ? { chatId } : { chatId, threadId }

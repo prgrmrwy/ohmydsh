@@ -312,7 +312,9 @@ describe('spec Scenario "触发者姓名查询失败"', () => {
 // D9: the first-delivery note about a rebind (`reboundFrom` on the group row)
 // ---------------------------------------------------------------------------
 
-const REBOUND_NOTE = '本群此前由另一个已归档的会话跟进，那段上下文没有迁移'
+// A chat can now leave a LIVE session too (a stopped group `/bind`-ed elsewhere),
+// so the note must not claim the previous session was archived.
+const REBOUND_NOTE = '本群此前由另一个会话跟进，那段上下文没有迁移'
 
 describe('first-delivery rebind note (D9)', () => {
   it.each([

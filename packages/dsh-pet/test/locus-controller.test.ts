@@ -58,6 +58,20 @@ describe('automatic source', () => {
     expect(t.repository.getRow({ chatId: 'oc_a' })).toEqual(first.group)
   })
 
+  it('the -w conflict receipt names a path that works: -w never rebinds, /unbind then /bind does', async () => {
+    const { controller } = make({ defaultWorkspace: 'workspace-a' })
+    await controller.ensureGroup({ chatId: 'oc_a' })
+    const error = await controller.ensureTopic({ chatId: 'oc_a', threadId: 'topic', workspaceId: 'workspace-b' })
+      .then(() => undefined, (e: unknown) => e as Error)
+    expect(error?.message).toContain('-w 只用于尚未绑定的入口')
+    expect(error?.message).toContain('/unbind')
+    expect(error?.message).toContain('/bind')
+    // Owner decision 2026-11-27: after `/unbind`, `-w` itself starts the group body again.
+    expect(error?.message).toContain('-w <工作区名> <工作要求>')
+    // The management surface only rebinds an ARCHIVED source; it is no answer here.
+    expect(error?.message).not.toContain('管理面')
+  })
+
   it.each(['invalid', 'unavailable-main'] as const)('rejects workspace mismatch before %s repair through resolution', async reason => {
     const { t, controller } = make()
     await t.seedMain('W1', 'M1')

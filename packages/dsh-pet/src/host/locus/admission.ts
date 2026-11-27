@@ -277,6 +277,13 @@ export interface LocusAdmission {
   readonly command?: LocusControlCommand
   /** Selected workspace title for an IM work message. */
   readonly workspaceName?: string
+  /**
+   * Set only for a valid `-w` from the allowlist on a STOPPED group body (the
+   * owner's own exit, not an archived W): the message asks to start the entry
+   * again in that workspace. The controller re-checks every fact before it
+   * changes anything; nothing here grants more than the chance to ask.
+   */
+  readonly stoppedRestart?: true
 }
 
 /** A refused admission. Refusals carry no reply/action payload. */
@@ -367,11 +374,11 @@ export interface LocusCommandTableEntry {
 }
 
 export const LOCUS_COMMAND_TABLE: readonly LocusCommandTableEntry[] = [
-  { id: 'bind', verbs: ['/bind', '-b', '--bind'], usage: '/bind <工作会话 id>', description: '把本入口绑定到工作会话（id 前缀至少 6 位）；已停止的入口对同一会话重新 /bind 即可启用', allowlistOnly: true },
+  { id: 'bind', verbs: ['/bind', '-b', '--bind'], usage: '/bind <工作会话 id>', description: '把本入口绑定到工作会话（id 前缀至少 6 位）；已停止的入口对原会话 /bind 即恢复，对其它工作会话 /bind 即换绑', allowlistOnly: true },
   { id: 'unbind', verbs: ['/unbind', '-u', '--unbind'], usage: '/unbind', description: '停止本入口，会话与历史保留', allowlistOnly: true },
   { id: 'access', verbs: ['/access', '-a', '--access'], usage: '/access read|full', description: '设置本入口的访问模式：read 只读，full 完全访问（仅 allowlist 成员可再提问）', allowlistOnly: true },
   { id: 'help', verbs: ['/help', '-h', '--help'], usage: '/help', description: '显示本帮助', allowlistOnly: true },
-  { id: 'workspace', verbs: ['-w', '--workspace'], usage: '-w <工作区名> <工作要求>', description: '选择工作区；标题含空白的工作区请用 /bind', allowlistOnly: true },
+  { id: 'workspace', verbs: ['-w', '--workspace'], usage: '-w <工作区名> <工作要求>', description: '选择工作区：未绑定的入口在该工作区新建工作会话；已停止的群入口同样新建并重新启用（就是原会话所在的工作区时恢复原会话）；标题含空白的工作区请用 /bind；已绑定到别的工作区的入口不会因 -w 改绑，要换请先 /unbind', allowlistOnly: true },
 ]
 
 const verbsOf = (id: LocusCommandTableEntry['id']): readonly string[] =>
@@ -387,14 +394,24 @@ const DEPRECATED_TIER_VERBS = new Set(['/scope', '-s', '--scope', '/tools', '-t'
  * are matched whole, longest first; only an unknown mention falls back to one
  * whitespace-free token. Without this, `@devbox 小灵通 /bind x` parsed as the
  * ordinary text `小灵通 /bind x` and every command in that group was lost.
+ *
+ * The platform may also render the mention with NO space before the text
+ * (`@aaa金雷竹批发韩总-w assistant ...`, seen in production 2026-11-27). A known
+ * name therefore ends at any boundary except one that would cut an ASCII word
+ * in two (`@Pet` must not match inside `@Pete`). Without this the `@\S+`
+ * fallback swallowed `<name>-w` and the command was silently read as text.
  */
 function withoutLeadingMentions(text: string, mentionNames: readonly string[] = []): string {
   const names = [...new Set(mentionNames.filter(name => name.trim() !== ''))].sort((a, b) => b.length - a.length)
+  const isAsciiWord = (char: string | undefined): boolean => char !== undefined && /[A-Za-z0-9_]/.test(char)
   let rest = text.trimStart()
   while (rest.startsWith('@')) {
     const known = names.find(name => {
       const token = `@${name}`
-      return rest.startsWith(token) && (rest.length === token.length || /\s/.test(rest[token.length]!))
+      if (!rest.startsWith(token)) return false
+      const next = rest[token.length]
+      if (next === undefined || /\s/.test(next)) return true
+      return !(isAsciiWord(name[name.length - 1]) && isAsciiWord(next))
     })
     rest = (known !== undefined ? rest.slice(known.length + 1) : rest.replace(/^@\S+/, '')).trimStart()
   }
@@ -482,7 +499,13 @@ function stateOf(value: LocusAuthorizationState | LocusAuthorization): LocusAuth
 
 /** Internal lookup result, retaining resolver failure for fail-closed admission. */
 type AuthorizationLookup =
-  | { readonly resolved: true; readonly state: LocusAuthorizationState; readonly needsInitialization: boolean }
+  | {
+    readonly resolved: true
+    readonly state: LocusAuthorizationState
+    readonly needsInitialization: boolean
+    /** The resolver's own reason, e.g. `source-archived` for a retired state. */
+    readonly reason?: string
+  }
   | { readonly resolved: false }
 
 /** Resolve authorization from the supported callback/snapshot forms. */
@@ -495,6 +518,7 @@ function lookupLocusAuthorization(
       resolved: true,
       state: stateOf(value),
       needsInitialization: typeof value === 'object' && value.needsInitialization === true,
+      ...(typeof value === 'object' && value.reason !== undefined ? { reason: value.reason } : {}),
     })
     const resolver = context.authorization ?? context.resolveAuthorization
     if (resolver !== undefined) return resolved(resolver(endpoint))
@@ -658,7 +682,16 @@ export function admitCommon(input: CommonAdmissionInput, context: LocusAdmission
   // the owner always has a way out; `/help` only explains.
   const explicitRebuild = allowlisted
     && (parsed.kind === 'bind' || parsed.kind === 'unbind' || parsed.kind === 'help')
-  if (authorization === 'retired' && !explicitRebuild) {
+  // The one more exit (owner decision 2026-11-27): a valid `-w` on a STOPPED
+  // group body starts the entry again in that workspace. Only an owner exit
+  // counts (a W-archived endpoint carries `source-archived`), only a group body
+  // (a topic cannot move the whole chat), only IM (`workspaceSelection`).
+  const stoppedRestart = allowlisted
+    && authorization === 'retired'
+    && parsed.kind === 'workspace'
+    && endpoint.threadId === undefined
+    && authorizationLookup.reason !== 'source-archived'
+  if (authorization === 'retired' && !explicitRebuild && !stoppedRestart) {
     return { admit: false, reason: 'retired-endpoint', endpoint, authorization }
   }
 
@@ -677,9 +710,15 @@ export function admitCommon(input: CommonAdmissionInput, context: LocusAdmission
 
   const rest = parsed.kind === 'workspace' ? withoutLeadingMentions(input.text, input.mentionNames) : undefined
   const selection = rest?.match(/^(?:-w\s+\S+|--workspace(?:\s+\S+|=\S+))\s/i)?.[0]
-  const deliveryText = rest !== undefined && selection !== undefined
-    ? input.text.slice(0, input.text.length - rest.length) + rest.slice(selection.length)
-    : text
+  let deliveryText = text
+  if (rest !== undefined && selection !== undefined) {
+    const head = input.text.slice(0, input.text.length - rest.length)
+    const tail = rest.slice(selection.length)
+    // `@name-w x 请…` has no whitespace between the mention and the request; keep
+    // them apart once the flag is gone, but never touch spacing the sender typed.
+    const glue = head !== '' && tail !== '' && !/\s$/.test(head) && !/^\s/.test(tail) ? ' ' : ''
+    deliveryText = head + glue + tail
+  }
   const admission: LocusAdmission = {
     admit: true,
     endpoint,
@@ -690,10 +729,11 @@ export function admitCommon(input: CommonAdmissionInput, context: LocusAdmission
     // authorized @ (D7): the Host invalidated it, the owner exited nothing.
     // The allowlist gate above still applies, so an ordinary member cannot
     // trigger the rebuild.
-    needsInitialization: authorization === 'uninitialized'
+    needsInitialization: !stoppedRestart && (authorization === 'uninitialized'
       || authorization === 'unusable'
-      || authorizationLookup.needsInitialization,
+      || authorizationLookup.needsInitialization),
     ...(parsed.kind === 'workspace' ? { workspaceName: parsed.name } : {}),
+    ...(stoppedRestart ? { stoppedRestart: true as const } : {}),
     ...(parsed.kind !== 'none' && parsed.kind !== 'workspace' ? { command: parsed } : {}),
   }
   return admission

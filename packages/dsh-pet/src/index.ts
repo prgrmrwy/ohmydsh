@@ -2067,7 +2067,7 @@ async function initialize(
       ? {}
       : {
         provisioning: {
-          ensureForDelivery: async ({ endpoint, workspaceId: selectedWorkspaceId }) => {
+          ensureForDelivery: async ({ endpoint, workspaceId: selectedWorkspaceId, fromStopped }) => {
             // Name the new generation after its chat rather than its opaque id.
             // These titles are what the owner reads in Locus management, where
             // `Locus 主会话 · oc_…` says nothing about which group an entry
@@ -2089,8 +2089,12 @@ async function initialize(
               chatId: endpoint.chatId,
               ...(endpoint.threadId === undefined ? {} : { threadId: endpoint.threadId }),
               ...(selectedWorkspaceId === undefined ? {} : { workspaceId: selectedWorkspaceId }),
+              ...(fromStopped === true ? { fromStopped: true as const } : {}),
               ...(chatName === undefined ? {} : { chatName }),
             })
+            if (ensured.restarted !== undefined) {
+              petLog(`dsh-pet locus resolve: stopped group restarted by -w (${ensured.restarted})`)
+            }
             const record = ensured.locus
             if (record.state !== 'active' && record.state !== 'not-created') {
               throw new Error('Provisioned locus is neither a not-created nor an active entry')
@@ -2187,28 +2191,15 @@ async function initialize(
       },
       bind: {
         bind: ({ endpoint, parentSessionId, chatName, actorId }) => {
-          const ensure = (): Promise<EnsureGroupResult | EnsureTopicResult> => endpoint.threadId === undefined
-            ? locusProvisioningController.ensureGroup({
-              chatId: endpoint.chatId,
-              parentSessionId,
-              ...(chatName === undefined ? {} : { chatName }),
-            })
-            : locusProvisioningController.ensureTopic({
-              chatId: endpoint.chatId,
-              threadId: endpoint.threadId,
-              parentSessionId,
-              ...(chatName === undefined ? {} : { chatName }),
-            })
-          // The chat's W is archived and a different session was named: move
-          // the chat first (D6, fenced), then the ordinary ensure is same-W.
-          const run = async (): Promise<EnsureGroupResult | EnsureTopicResult> => {
-            const rebound = await locusProvisioningController.rebindArchivedChatForBind({
-              chatId: endpoint.chatId,
-              workSessionId: parentSessionId,
-            })
-            const result = await ensure()
-            return rebound === undefined ? result : { ...result, rebound: true as const }
-          }
+          // A different session was named: when the chat may leave its W (archived,
+          // or its group body was `/unbind`-ed) the controller moves the chat first
+          // (D6, fenced), then the ordinary ensure is same-W. Otherwise it refuses.
+          const run = (): Promise<EnsureGroupResult | EnsureTopicResult> => locusProvisioningController.bindEntry({
+            chatId: endpoint.chatId,
+            ...(endpoint.threadId === undefined ? {} : { threadId: endpoint.threadId }),
+            parentSessionId,
+            ...(chatName === undefined ? {} : { chatName }),
+          })
           return isDocEndpoint(endpoint) ? docControl.withIssuer(endpoint, actorId, run) : run()
         },
       },
