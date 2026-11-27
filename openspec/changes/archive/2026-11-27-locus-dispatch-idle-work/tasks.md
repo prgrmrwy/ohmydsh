@@ -19,5 +19,5 @@
 ## 4. 验证
 
 - [x] 4.1 单测：`locus-work-history`、`locus-ask-first`、`ledger-prompt`、`ledger-track-feedback`、新增 `todo-auto-accept`
-- [ ] 4.2 主 checkout `dsh build` 后现场验收：工作会话处理待办时群里提问能转问；空闲时登记的待办被自动受理
+- [x] 4.2 主 checkout `dsh build` 后现场验收（2026-11-27，所有者执行）：空闲时代查、跑待办时仍判空闲并转问、有人交互时判忙并登记待办、待办串行自动受理均符合预期（工作会话 session-982deb6b…；session-d2cc7ee8… 上暴露的 unbind 后换绑与 `-w` 问题另行处理）
 - [ ] 4.3 归档时把 delta 合入 `openspec/specs/`
