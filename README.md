@@ -2,13 +2,11 @@
 
 English · [简体中文](README.zh.md)
 
-![Model picker grouped by upstream provider: Magpie (Claude), Magpie (Codex) and Magpie (Deepseek)](docs/model-picker.en.png)
+![Model picker open over the full composer, with Magpie (Claude), Magpie (Codex), Magpie (Deepseek) and Magpie (Routing) groups; the Magpie usage card at the bottom of the sidebar. Both are boxed in red](docs/model-picker.en.png)
 
-![Settings: the connection line on top, then models grouped by provider with visibility, default effort and usage cards](docs/settings.en.png)
+![Settings → Magpie in full: connection line, sidebar usage, image input, routing groups, then models per provider with visibility, default effort and usage cards](docs/settings.en.png)
 
-![Sidebar usage card: one weekly row per upstream with readings and bars](docs/usage.en.png)
-
-*Top: model picker — routing groups in their own Magpie (Routing) group, everything else grouped by upstream provider. Middle: Settings → Magpie, the Routing groups section (visibility, type and default reasoning effort). Bottom: the resident sidebar usage card (click its header to expand every window). Captured from an isolated DSH host (English UI) with a local mock Magpie gateway; gateway address, models, account and readings are synthetic.*
+*Top: the model picker over the composer — routing groups in their own Magpie (Routing) group, everything else grouped by upstream provider — and the resident sidebar usage card (both boxed in red). Bottom: Settings → Magpie from top to bottom: connection line, sidebar usage, image input, routing groups, then each provider's models (visibility, default reasoning effort) and usage cards. Captured from an isolated DSH host (English UI) with a local mock Magpie gateway; gateway address, models, accounts, sessions and readings are synthetic.*
 
 ![Magpie connector architecture: Web GUI and Host plugin, credentials and settings, Magpie gateway and upstream providers, optionally through Cloudflare Access](docs/architecture.en.svg)
 

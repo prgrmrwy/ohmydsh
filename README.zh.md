@@ -2,11 +2,11 @@
 
 [English](README.md) · 简体中文
 
-![模型选择器：按上游 provider 分组为 Magpie (Claude)、Magpie (Codex)、Magpie (Deepseek)](docs/model-picker.png)
+![模型选择器在完整输入框上展开，分组为 Magpie (Claude)、Magpie (Codex)、Magpie (Deepseek)、Magpie (Routing)；侧栏底部是 Magpie 用量卡片，两处均以红框标出](docs/model-picker.png)
 
-![设置页：顶部连接线路，下方按 provider 分组的模型可见性、默认 effort 与用量卡片](docs/settings.png)
+![设置 → Magpie 完整页面：连接线路、侧边栏用量、图片输入、路由组，以及按 provider 分组的模型可见性、默认 effort 与用量卡片](docs/settings.png)
 
-*上：模型选择器，路由组单独成 Magpie (Routing) 分组，其余按上游 provider 分组；下：设置 → Magpie 的「路由组」分区（可见性、类型与默认推理强度）。截自隔离 DSH 宿主与本地 mock Magpie 网关，网关地址、模型和账号均为演示数据。*
+*上：输入框上的模型选择器（路由组单独成 Magpie (Routing) 分组，其余按上游 provider 分组）与侧栏常驻用量卡片，两处均以红框标出；下：设置 → Magpie 从上到下的完整页面：连接线路、侧边栏用量、图片输入、路由组，以及各 provider 的模型（可见性、默认推理强度）与用量卡片。截自隔离 DSH 宿主与本地 mock Magpie 网关，网关地址、模型、账号、会话与读数均为演示数据。*
 
 ![Magpie connector 架构：Web GUI 与 Host 插件、凭据与设置、Magpie 网关与上游 provider，可选经 Cloudflare Access](docs/architecture.zh.svg)
 
