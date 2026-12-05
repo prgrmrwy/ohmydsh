@@ -91,7 +91,7 @@
     "@deepseek-ai/dsh-client-locale": "^0.2.2-rc.1",
     "@deepseek-ai/dsh-host-frontend-static": "^0.2.2-rc.1",
     "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.1",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/react": "~18.3.1",
     "@types/ws": "^8.18.1",
     "jsdom": "^26.1.0",
@@ -99,8 +99,8 @@
     "react-dom": "^18.3.1",
     "tsdown": "^0.23.7",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0",
-    "ws": "^8.22.0"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.0"
   },
   "ohmydsh": {
     "docTier": "C"
