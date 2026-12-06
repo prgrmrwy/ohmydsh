@@ -34,6 +34,17 @@ test('spec Scenario "重置端点的 query 受限"', async () => {
   expect(g.requests.at(-1)?.path).toBe('/v1/magpie/quotas/codex-reset')
   expect(g.requests.at(-1)?.query).toBe('?user=a%40b.com&credit=r1')
 })
+test('spec Scenario "models 的 kind query 受限"', async () => {
+  const { g, t, identity } = await setup()
+  g.handlers.set('GET /v1/models', json({ data: [] }))
+  for (const path of ['/models?kind=video', '/models?kind=image&format=text', '/models?kind=chat,image', '/models?kind=all', '/models?kind=image&kind=image'])
+    await expect(t.request(identity, 'GET', path)).rejects.toThrow('MAGPIE_QUERY_FORBIDDEN')
+  await expect(t.request(identity, 'POST', '/responses?kind=image')).rejects.toThrow('MAGPIE_QUERY_FORBIDDEN')
+  expect(g.requests).toHaveLength(0)
+  const ok = await t.request(identity, 'GET', '/models?kind=image'); await ok.text()
+  expect(g.requests).toHaveLength(1)
+  expect(g.requests[0]!.query).toBe('?kind=image')
+})
 test.each(['/responses', '/chat/completions'])('spec Scenario "重定向不被跟随": %s', async path => {
   const { g, t, identity } = await setup(); const other = await createGateway(); cleanup.push(other.close)
   for (const location of [other.baseUrl, '/api/usage']) {

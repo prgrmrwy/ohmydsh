@@ -297,6 +297,7 @@ export function MagpieSettings({ api }: { api: Api }) {
       : settingsError ? null : h('p', { role: 'status', className: 'dmg-hint' }, t('readingSettings')),
     settings ? h(SidebarUsagePreference, { settings, saving: savingSettings, mutateSettings }) : null,
     settings ? h(ImagePreference, { settings, saving: savingSettings, mutateSettings }) : null,
+    settings ? h(ImageGenHandoff, { settings, api }) : null,
     ...providerOrder(groups, cardList).map(provider => h(ProviderGroup, {
       key: provider, provider,
       group: groups.find(g => g.provider === provider),
@@ -825,6 +826,69 @@ function ImagePreference({ settings, saving, mutateSettings }: {
       h('span', null, t('imageDefaultLabel'))),
     h('p', { className: 'dmg-hint' }, t('imageDefaultHint')),
     failed ? h('p', { className: 'dmg-error', role: 'alert' }, failed) : null)
+}
+
+interface ImageLine { lineId: string; status: 'available' | 'none' | 'access' | 'incomplete' | 'error'; models?: { id: string; edit: boolean }[]; reason?: string }
+type CopyState = Record<string, 'copied' | 'failed'>
+
+/**
+ * Image-generation handoff (spec「生图交接区块」): which lines can draw and what to paste into an
+ * image plugin. The connector never configures that plugin; it only offers copies. A key is fetched
+ * on click, written to the clipboard and dropped: it never reaches state or the DOM.
+ */
+function ImageGenHandoff({ settings, api }: { settings: SettingsView; api: Api }) {
+  const [lines, setLines] = useState<ImageLine[] | undefined>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [copy, setCopy] = useState<CopyState>({})
+  const identity = JSON.stringify((settings.lines ?? []).map(line => [line.id, line.baseUrl, line.accessMode, line.key?.configured, line.complete]))
+  const load = async (refresh: boolean) => {
+    setBusy(true); setError('')
+    try {
+      const response = await api(refresh ? { method: 'POST', path: 'image-lines', body: { refresh: true } } : { method: 'GET', path: 'image-lines' })
+      if (!isOk(response)) { setError(failureText(response)); return }
+      setLines(((response.body as { lines?: ImageLine[] } | null)?.lines) ?? [])
+    } catch (caught) { setError(errorText(caught)) } finally { setBusy(false) }
+  }
+  useEffect(() => { void load(false) }, [identity])
+  const mark = (id: string, state: 'copied' | 'failed') => {
+    setCopy(current => ({ ...current, [id]: state }))
+    setTimeout(() => setCopy(current => { const next = { ...current }; delete next[id]; return next }), 2000)
+  }
+  const write = async (id: string, text: () => Promise<string>) => {
+    try { await navigator.clipboard.writeText(await text()); mark(id, 'copied') } catch { mark(id, 'failed') }
+  }
+  const copyKey = (lineId: string) => write(`key:${lineId}`, async () => {
+    const response = await api({ method: 'POST', path: 'line-key', body: { lineId } })
+    const key = (response.body as { key?: unknown } | null)?.key
+    if (!isOk(response) || typeof key !== 'string' || !key) throw new Error('unavailable')
+    return key
+  })
+  const button = (id: string, label: string, onClick: () => void) => h('button', { key: id, type: 'button', className: 'dmg-button', 'data-copy': id, onClick },
+    copy[id] === 'copied' ? t('imageGenCopied') : copy[id] === 'failed' ? t('imageGenCopyFailed') : label)
+  const index = new Map((settings.lines ?? []).map((line, i) => [line.id, { line, n: i + 1 }]))
+  return h('section', { className: 'dmg-panel', 'data-image-gen': '' },
+    h('h3', null, t('imageGenTitle')),
+    h('p', { className: 'dmg-hint' }, t('imageGenHint')),
+    h('button', { type: 'button', className: 'dmg-button', disabled: busy, onClick: () => { void load(true) } }, busy ? t('imageGenDetecting') : t('imageGenRefresh')),
+    // Quiet like the line UI: an older host or a failed read is stated, never announced.
+    error ? h('p', { className: 'dmg-hint', 'data-image-gen-error': '' }, `${t('imageGenStatus_error')}：${error}`) : null,
+    lines?.length === 0 ? h('p', { className: 'dmg-hint' }, t('imageGenNoLines')) : null,
+    ...(lines ?? []).map(result => {
+      const saved = index.get(result.lineId)
+      const name = t('lineIndex', { n: String(saved?.n ?? '?') })
+      const baseUrl = saved?.line.baseUrl ?? ''
+      return h('div', { key: result.lineId, className: 'dmg-image-gen-line', 'data-line': result.lineId, 'data-status': result.status },
+        h('strong', null, name), ' ',
+        h('span', null, t(`imageGenStatus_${result.status}` as MagpieKey)),
+        result.reason ? h('span', { className: 'dmg-hint' }, ` ${result.reason}`) : null,
+        result.status === 'available' ? h('div', null,
+          button(`url:${result.lineId}`, t('imageGenCopyUrl'), () => { void write(`url:${result.lineId}`, async () => baseUrl) }),
+          button(`key:${result.lineId}`, t('imageGenCopyKey'), () => { void copyKey(result.lineId) }),
+          ...(result.models ?? []).map(model => h('span', { key: model.id }, h('code', null, model.id),
+            button(`model:${result.lineId}:${model.id}`, t('imageGenCopyModel'), () => { void write(`model:${result.lineId}:${model.id}`, async () => model.id) })))) : null)
+    }),
+    lines?.some(line => line.status === 'available') ? h('p', { className: 'dmg-hint' }, t('imageGenClipboardNote')) : null)
 }
 
 /** Copy for one checkbox in the window selection. */

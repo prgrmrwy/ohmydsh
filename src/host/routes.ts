@@ -73,9 +73,13 @@ export function registerRoutes(fetch:FetchRegistry,runtime:MagpieRuntime,speed=n
   },
   lineCheck:async(_request:Request,body:unknown)=>runtime.lineCheck(body),
   latency:async(request:Request)=>latency.read(new URL(request.url).searchParams.get('line') ?? undefined),
+  'image-lines':async(request:Request,body:unknown)=>{
+   if(request.method==='POST' && (!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).some(k=>k!=='refresh') || typeof (body as {refresh?:unknown}).refresh!=='boolean')) throw new Error('Invalid image-lines request')
+   return Response.json({lines:await runtime.imageLines(request.method==='POST' && (body as {refresh:boolean}).refresh)})
+  },
  }
  /** GET-only latency diagnostics; every other resource keeps the GET/POST surface. */
- const resources=['settings','cards','speed','latency'] as const
+ const resources=['settings','cards','speed','latency','image-lines'] as const
  const methodsOf=(resource:typeof resources[number]):('GET'|'POST')[]=>resource==='latency'?['GET']:['GET','POST']
  const disposers:(()=>void)[]=[]
  try {
@@ -86,6 +90,11 @@ export function registerRoutes(fetch:FetchRegistry,runtime:MagpieRuntime,speed=n
   disposers.push(fetch.register({path:'/api/dsh-magpie-connector/line-check',methods:['POST'],requestBody:'buffered',fetch:async request=>{
    try {return await handlers.lineCheck(request,await request.json())}
    catch(error) {return Response.json({error:runtime.redact(error instanceof Error?error.message:String(error))},{status:400})}
+  }}))
+  /** The only key-bearing response (spec「复制线路 Key」): POST only, never on the read surface above. */
+  disposers.push(fetch.register({path:'/api/dsh-magpie-connector/line-key',methods:['POST'],requestBody:'buffered',fetch:async request=>{
+   try {return await runtime.lineKey(await request.json())}
+   catch {return Response.json({error:'MAGPIE_LINE_KEY_UNAVAILABLE'},{status:400,headers:{'cache-control':'no-store'}})}
   }}))
   /** Write path for an irreversible action: POST only, never on the read surface above. */
   disposers.push(fetch.register({path:'/api/dsh-magpie-connector/reset',methods:['POST'],requestBody:'buffered',fetch:async request=>{

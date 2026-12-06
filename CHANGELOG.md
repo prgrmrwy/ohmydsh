@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **新增「生图」区块，帮你把 Magpie 线路填进生图插件（#14）。** 想在会话里生图要另装 `dsh-image-gen` 一类插件，并手填 Base URL、Key 和模型；Magpie 的 `GET /models` 默认不列生图模型，用户既不知道哪条线路能生图，也拿不到模型名。现在设置 → Magpie 的「生图」区块对每条完整的直连线路只读地请求一次 `GET /models?kind=image`（不会出图、不产生费用），标出哪些线路能生图，并提供「复制 Base URL」「复制 Key」和逐个模型 id 的复制按钮；在生图插件里选「OpenAI 兼容」粘贴即可，模型可以留空。连接器不读写其它插件的设置，也不代理生图请求。Cloudflare Access 线路需要额外鉴权头，第三方客户端无法直接使用，不提供复制。**安全边界变化：**「复制 Key」是插件唯一返回 key 明文的响应，只在点击时由 POST 取得、`no-store`、直接写入剪贴板而不显示；Access 凭据仍然永不返回。传输白名单新增 `GET /models?kind=image`（只放行这一个 query 值）。OpenSpec change `magpie-image-gen-handoff`。
+
 - **侧栏用量卡不再挤坏 footer 里的邻居（#15，感谢 @abworks-dev）。** 宿主把各插件的 `sidebar.footer.action` 入口放在同一条 footer flex 行里，却不告诉插件这一行还有几个占用者；以前只要侧栏展开就渲染完整卡片，和别的插件按钮同行、或移动端 footer 纵向堆叠时会把文字挤断。新增 `footer-lane` 容量契约（取自 ds-harness-remote v0.6.7，MIT），只看「占用数」和「行宽」：侧栏展开且独占一行时保留原来的手风琴卡片；侧栏收起、同行有邻居或 footer 纵向堆叠时收成 36×36 图标，点开是原来的 320px 浮层；量不到 footer 行时保守保留卡片。维护者补充：`THIRD-PARTY-NOTICES` 登记 ds-harness-remote 的 MIT 许可与版权，文件头注明哪些部分逐字来自上游、哪些是本插件新增；展开侧栏首次渲染直接用卡片形态，不再先闪一帧图标；README 同步新形态。
 
 - **修复模型选择器与设置页的模型分组顺序不一致：路由组在设置页置顶，却在选择器里按网关返回顺序排在其它厂商之后。** 选择器里的分组顺序来自路由注册顺序（`knownOwners` 的首次出现顺序），设置页却把「路由组」分区硬置顶，两者用了两套顺序来源。新增规范顺序 `orderOwners`（路由组最前，其余按首次出现顺序，稳定排序）；路由注册（`MagpieRuntime.routeSet`）与设置页分组（`MagpieRuntime.providerOrder`，供 `/settings` 视图的两处 groups 使用）都改用它，`Magpie (Routing)` 现在与设置页「路由组」分区一致地排在最前，其它厂商也按同一顺序列出。已保存的 `knownOwners` 顺序不变，升级无需重选。

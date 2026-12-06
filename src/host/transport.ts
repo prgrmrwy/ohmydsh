@@ -30,7 +30,10 @@ const allowed = new Set(['GET /models', 'POST /responses', 'POST /chat/completio
  * account and the exact credit, so both are required — the gateway would
  * otherwise spend whichever reset runs out first.
  */
-const QUERY_RULES: Record<string, { allowed: readonly string[]; required: readonly string[] }> = {
+const QUERY_RULES: Record<string, { allowed: readonly string[]; required: readonly string[]; values?: Record<string, readonly string[]> }> = {
+  // Image-capability detection only: Magpie lists its image models under `kind=image`. Other kinds
+  // (`all`, `video`, …) would widen what the gateway answers, so the value is pinned too.
+  'GET /models': { allowed: ['kind'], required: [], values: { kind: ['image'] } },
   'POST /magpie/quotas/refresh': { allowed: ['provider', 'user'], required: [] },
   'POST /magpie/quotas/codex-reset': { allowed: ['user', 'credit'], required: ['user', 'credit'] },
 }
@@ -53,6 +56,7 @@ export class GatewayTransport {
     const keys = [...url.searchParams.keys()]
     if (url.search) {
       if (!rule || keys.some(key => !rule.allowed.includes(key)) || !rule.required.every(key => keys.includes(key))) throw new Error('MAGPIE_QUERY_FORBIDDEN')
+      if (rule.values && keys.some(key => rule.values![key] && (url.searchParams.getAll(key).length !== 1 || !rule.values![key]!.includes(url.searchParams.get(key)!)))) throw new Error('MAGPIE_QUERY_FORBIDDEN')
     } else if (rule && rule.required.length) throw new Error('MAGPIE_QUERY_FORBIDDEN')
     const headers = new Headers(init.headers)
     for (const [key, value] of Object.entries(attributionHeaders())) headers.set(key, value)
