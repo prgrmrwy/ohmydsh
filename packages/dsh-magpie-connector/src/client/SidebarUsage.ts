@@ -4,6 +4,7 @@ import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitive
 import { errorText, type Api } from './api.js'
 import { ensureStyles } from './styles.js'
 import { t } from './locales.js'
+import { watchFooterCard, type FooterCardForm } from './footer-lane.js'
 import { loadCards, refreshCards } from './sidebar-api.js'
 import { DEFAULT_REFRESH_MINUTES, hydrateSidebarPreference, readSidebarPreference, subscribeSidebarPreference, type SidebarPreference } from './sidebar-preference.js'
 import {
@@ -16,12 +17,18 @@ import { formatTime, type Card, type CardWindow, type CardsView } from './view-m
 /**
  * Sidebar usage card (`sidebar.footer.action`, owner prop `wide`).
  *
- * Wide sidebar: an accordion. The header row is the only interactive surface
- * (except the refresh button): clicking it toggles the detail, which grows in
- * flow and takes height away from the session list instead of covering it.
- * Collapsed, it shows one weekly row per upstream (the body caps at 320px) plus a
- * decorative overflow chevron. Collapsed sidebar: one icon that opens the same
- * content as a 320px anchored popover.
+ * Wide sidebar, alone in the footer lane: an accordion card. The header row is
+ * the only interactive surface (except the refresh button): clicking it toggles
+ * the detail, which grows in flow and takes height away from the session list
+ * instead of covering it. Collapsed, it shows one weekly row per upstream (the
+ * body caps at 320px) plus a decorative overflow chevron.
+ *
+ * Any other shape -- collapsed sidebar, a neighbour in the footer lane, or the
+ * mobile vertical footer stack -- collapses to one 36x36 icon that opens the
+ * same content as a 320px anchored popover. This is option A of the DSH plugin
+ * UI conventions `25-card-occupants` (unofficial community conventions): a card
+ * may not squeeze its neighbours, and `footer-lane` derives the form from the
+ * row's occupant count without ever touching the host DOM.
  *
  * Reads are event-driven through `sidebar-api` (60s TTL). The opt-in timer is
  * the one exception: it performs a real refresh (`POST {all:true}`) because the
@@ -42,7 +49,26 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  // §25 option A: the card is only shown while it owns the footer lane; with a
+  // neighbour (or in the mobile footer stack) it collapses to a 36x36 icon.
+  const [cardForm, setCardForm] = useState<FooterCardForm>('icon')
+  const previousForm = useRef<FooterCardForm>('icon')
+  const laneRef = useRef<HTMLElement | null>(null)
   const anchorRef = useRef<HTMLElement | null>(null)
+  const wideRef = useRef(wide)
+  wideRef.current = wide
+  const stopLaneWatch = useRef<(() => void) | null>(null)
+  // Stable callback ref: start/stop the row watcher on the node it is attached
+  // to. A form switch replaces the node (button <-> card), so the watcher must
+  // reattach there -- and the entry must be that rendered root, not a
+  // display:contents wrapper (that would count our own button as a neighbour).
+  const laneRefCallback = useRef((node: HTMLElement | null): void => {
+    stopLaneWatch.current?.()
+    stopLaneWatch.current = null
+    laneRef.current = node
+    anchorRef.current = node
+    if (node !== null) stopLaneWatch.current = watchFooterCard(node, () => wideRef.current, setCardForm)
+  }).current
   const bodyRef = useRef<HTMLDivElement | null>(null)
   // Document-level stylesheet: a slot remount must not be able to drop it.
   useLayoutEffect(() => { ensureStyles() })
@@ -54,6 +80,22 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
   const panelRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<CardsView | undefined>(undefined)
   viewRef.current = view
+
+  // `wide` is an owner prop, not a DOM change: force a re-measure when it flips.
+  useEffect(() => {
+    stopLaneWatch.current?.()
+    stopLaneWatch.current = null
+    const entry = laneRef.current
+    if (entry !== null) stopLaneWatch.current = watchFooterCard(entry, () => wideRef.current, setCardForm)
+    return () => { stopLaneWatch.current?.(); stopLaneWatch.current = null }
+  }, [wide])
+  // Switching form swaps what `open` means (popover vs accordion); collapse so
+  // an open popover cannot turn into an expanded card that covers the sidebar.
+  useEffect(() => {
+    if (previousForm.current === cardForm) return
+    previousForm.current = cardForm
+    setOpen(false)
+  }, [cardForm])
 
   // Follow the host preference (hydrated once per page, then kept live by the
   // settings toggle through the module store).
@@ -130,7 +172,7 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
     return () => { stopped = true; if (timer !== undefined) clearTimeout(timer) }
   }, [enabled, api, refreshMinutes])
 
-  const railOpen = open && !wide
+  const railOpen = open && cardForm === 'icon'
   const pos = useRailPosition(railOpen, anchorRef, panelRef)
   useDismissOnOutsidePointer(anchorRef, railOpen, setOpen, panelRef)
   useEffect(() => {
@@ -182,11 +224,11 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
     }, chevron(open)),
   )
 
-  if (!wide) {
+  if (cardForm === 'icon') {
     return h(Fragment, null,
       h('button', {
-        type: 'button', className: 'dmg-sidebar-rail is-button', 'data-dmg-sidebar-rail': '',
-        ref: (node: HTMLElement | null): void => { anchorRef.current = node },
+        type: 'button', className: `dmg-sidebar-rail is-button${wide ? ' is-inline' : ''}`, 'data-dmg-sidebar-rail': '', 'data-dmg-sidebar-form': 'icon',
+        ref: laneRefCallback,
         title: t('sidebarTitle'), 'aria-label': t('sidebarTitle'), 'aria-haspopup': 'dialog', 'aria-expanded': open,
         onClick: () => { if (open) setOpen(false); else expand() },
       }, h('span', { className: 'dmg-sidebar-bird', 'aria-hidden': true })),
@@ -199,7 +241,10 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
     )
   }
 
-  return h('div', { className: 'dmg-sidebar', 'data-dmg-sidebar': '', 'data-open': open },
+  return h('div', {
+    className: 'dmg-sidebar', 'data-dmg-sidebar': '', 'data-dmg-sidebar-form': 'card', 'data-open': open,
+    ref: laneRefCallback,
+  },
     h('div', { className: 'dmg-sidebar-card' },
       head(),
       open

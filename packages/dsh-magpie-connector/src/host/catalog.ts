@@ -19,6 +19,31 @@ export const ownerOfRoute = (route: string): string => isMagpieRoute(route) ? ro
 /** The gateway's `max_output_tokens`, the model's reply capacity; `info.defaultMaxTokens` is the smaller per-request budget. */
 /** Owner and visibility key of every routing entry (`group/…`, `auto/…`): Magpie routing groups belong to no vendor. */
 export const ROUTING_OWNER = 'routing'
+/**
+ * Canonical owner order shared by route registration (the model picker) and the settings page:
+ * the routing group first, every other owner in its first-seen order. `Array.prototype.sort` is
+ * stable, so the relative order of the remaining owners is preserved.
+ */
+export const orderOwners = (owners: readonly string[]): string[] => {
+  const seen = new Set<string>()
+  return owners
+    .filter(owner => (seen.has(owner) ? false : (seen.add(owner), true)))
+    .sort((a, b) => Number(b === ROUTING_OWNER) - Number(a === ROUTING_OWNER))
+}
+/**
+ * Provider group keys in that same owner order, so the settings page lists groups exactly as the
+ * model picker does. `provider` is the gateway's raw `owned_by` (its case is preserved), while
+ * `owner` is normalized, so compare through {@link ownerKey}. Groups whose owner is not known keep
+ * their given order at the end.
+ */
+export const orderProviders = (providers: readonly string[], owners: readonly string[]): string[] => {
+  const rank = new Map(orderOwners(owners).map((owner, index) => [owner, index] as const))
+  const keyOf = (provider: string): string => provider === ROUTING_OWNER ? ROUTING_OWNER : ownerKey(provider)
+  return providers
+    .map((provider, index) => ({ provider, index, rank: rank.get(keyOf(provider)) ?? Number.MAX_SAFE_INTEGER }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ provider }) => provider)
+}
 export type RoutingKind = 'auto' | 'custom'
 /** Routing entry type by id prefix only (case-sensitive); labels are presentation text and never decide the type. */
 export const routingKindOf = (id: string): RoutingKind | undefined =>

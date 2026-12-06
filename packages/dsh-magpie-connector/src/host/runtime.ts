@@ -6,7 +6,7 @@ import {
 } from './settings.js'
 import { GatewayTransport, validateIdentity, type ConnectionIdentity } from './transport.js'
 import { LineSelector, type Probe } from './selection.js'
-import { DEFAULT_IMAGE_POLICY, ROUTING_OWNER, mapCatalog, routeOf, type CatalogModel, type ImagePolicy } from './catalog.js'
+import { DEFAULT_IMAGE_POLICY, ROUTING_OWNER, mapCatalog, orderOwners, orderProviders, routeOf, type CatalogModel, type ImagePolicy } from './catalog.js'
 import { acceptsImagesFor, hasDeclaredModalities } from './image-input.js'
 import type { PublishResult } from './registrar.js'
 import { DEFAULT_SIDEBAR_WINDOWS, migrateLegacySidebarWindow, normalizeSidebarWindows, type SidebarWindowKind } from '../shared/sidebar-window.js'
@@ -161,9 +161,11 @@ export class MagpieRuntime {
     try { this.owners = validateKnownOwners(this.store.value.knownOwners) } catch { this.owners = []; this.knownOwnersReset = true }
   }
   /** Route ids of the persisted owners: the full set the adapter should own. */
-  routeSet(): string[] { return this.owners.map(routeOf) }
+  routeSet(): string[] { return orderOwners(this.owners).map(routeOf) }
   /** Owner whose route lists `model`: a routing entry stays under its vendor while `routing` is not admitted (cap full, conflict). */
   ownerOf(model: CatalogModel): string { return model.fallbackOwner !== undefined && !this.owners.includes(model.owner) ? model.fallbackOwner : model.owner }
+  /** Provider group keys in the same order the routes register, so the settings page matches the model picker. */
+  providerOrder(providers: readonly string[]): string[] { return orderProviders(providers, this.owners) }
   private emit(routes?: string[]): PublishResult | undefined {
     if (this.disposed) return undefined
     const result = this.publish(routes) as PublishResult | undefined
@@ -614,7 +616,7 @@ export class MagpieRuntime {
       lines: viewLines, activeLineId: active?.line.id ?? null,
       pending: this.failedFields, retainedCredentials: this.retainedNow(config.lines),
       lastSyncAt: gen.lastSyncAt, lastSyncError: gen.lastSyncError, lastSyncErrorKind: gen.lastSyncErrorKind,
-      groups: [...new Set(gen.catalog.map(m => m.provider))].map(provider => ({ provider, models: gen.catalog.filter(m => m.provider === provider).map(m => ({ id: m.info.id, name: m.info.name, efforts: m.efforts, ...(m.routingKind ? { routingKind: m.routingKind } : {}), image: acceptsImagesFor(m, this.imagePolicy), imageDeclared: hasDeclaredModalities(m) })) })),
+      groups: this.providerOrder([...new Set(gen.catalog.map(m => m.provider))]).map(provider => ({ provider, models: gen.catalog.filter(m => m.provider === provider).map(m => ({ id: m.info.id, name: m.info.name, efforts: m.efforts, ...(m.routingKind ? { routingKind: m.routingKind } : {}), image: acceptsImagesFor(m, this.imagePolicy), imageDeclared: hasDeclaredModalities(m) })) })),
       visibleModels: this.store.value.visibleModels, defaultEfforts: this.store.value.defaultEfforts, imageDefault: this.imagePolicy.default,
       sidebarUsage: this.store.value.sidebarUsage === true,
       sidebarRefreshMinutes: this.store.value.sidebarRefreshMinutes ?? 5,
