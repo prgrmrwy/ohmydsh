@@ -8,6 +8,7 @@ import { GatewayTransport, validateIdentity, type ConnectionIdentity } from './t
 import { LineSelector, type Probe } from './selection.js'
 import { DEFAULT_IMAGE_POLICY, ROUTING_OWNER, mapCatalog, orderOwners, orderProviders, routeOf, type CatalogModel, type ImagePolicy } from './catalog.js'
 import { acceptsImagesFor, hasDeclaredModalities } from './image-input.js'
+import { parseImageModels, type ImageLineResult, type ImageModel } from './image-lines.js'
 import type { PublishResult } from './registrar.js'
 import { DEFAULT_SIDEBAR_WINDOWS, migrateLegacySidebarWindow, normalizeSidebarWindows, type SidebarWindowKind } from '../shared/sidebar-window.js'
 
@@ -63,6 +64,8 @@ export interface LineCheckResult {
 }
 /** Whole-check budget: connect, headers, body and parsing share it. */
 export const CHECK_TIMEOUT_MS = 5_000
+/** How long an image-capability result answers from cache. */
+export const IMAGE_CACHE_MS = 5 * 60_000
 /** Longest `reason` the check returns (redacted first, then truncated). */
 export const CHECK_REASON_MAX = 300
 /** Longest underlying cause echoed in a settings write failure (redacted first, then truncated). */
@@ -150,6 +153,7 @@ export class MagpieRuntime {
   /** Bumped by every connection write (and credential event): guards asynchronous connection reads. */
   private writeVersion = 0
   private checking = false
+  private imageCache = new Map<string, { fingerprint: string; at: number; pending: boolean; result: Promise<ImageLineResult> }>()
   readonly checkTimeoutMs: number
   selectedLineId: string | null = null
   constructor(readonly credentials: Credentials, readonly store = new SettingsStore(), readonly publish: (routes?: string[]) => void = () => {}, options: RuntimeOptions = {}) {
@@ -731,6 +735,60 @@ export class MagpieRuntime {
   /** Redact first, then truncate: the reverse order can leave an unmatched secret prefix. */
   private trimReason(text: string) { const redacted = this.redact(text); return redacted.length > CHECK_REASON_MAX ? redacted.slice(0, CHECK_REASON_MAX) : redacted }
   private checkReply(result: LineCheckResult): Response { return Response.json(this.redactJson(result)) }
+
+  /**
+   * Image-capability per saved line (spec「生图能力检测」). Settings-page only: one read-only
+   * `GET /models?kind=image` per complete direct line with that line's own key; Access and
+   * incomplete lines send nothing. Results are cached per identity fingerprint, so a changed
+   * address, access mode or key re-detects without listening to credential events.
+   */
+  async imageLines(refresh = false): Promise<ImageLineResult[]> {
+    const lines = await Promise.all(this.loadConfig().lines.map(line => this.resolveLine(line)))
+    return Promise.all(lines.map(async resolved => {
+      const lineId = resolved.line.id
+      if (resolved.line.accessMode === 'cloudflare') return { lineId, status: 'access' as const }
+      if (!this.completeness(resolved)) return { lineId, status: 'incomplete' as const }
+      const identity = this.identityOf(resolved)
+      const fingerprint = this.fingerprintOf(identity)
+      const cached = this.imageCache.get(lineId)
+      if (cached && cached.fingerprint === fingerprint && (cached.pending || (!refresh && Date.now() - cached.at < IMAGE_CACHE_MS))) return cached.result
+      const entry: { fingerprint: string; at: number; pending: boolean; result: Promise<ImageLineResult> } = { fingerprint, at: Date.now(), pending: true, result: Promise.resolve({ lineId, status: 'none' }) }
+      entry.result = this.detectImages(identity).then(value => { entry.pending = false; entry.at = Date.now(); return value })
+      this.imageCache.set(lineId, entry)
+      return entry.result
+    }))
+  }
+  private async detectImages(identity: ConnectionIdentity): Promise<ImageLineResult> {
+    const lineId = identity.lineId!
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.checkTimeoutMs)
+    const release = this.retainIdentity(identity)
+    const fail = (reason: string): ImageLineResult => ({ lineId, status: 'error', reason: this.trimReason(reason) })
+    try {
+      const response = await this.transport.request(identity, 'GET', '/models?kind=image', { signal: controller.signal })
+      const text = await response.text()
+      if (response.status >= 300) return fail(`HTTP ${response.status}: ${this.formatErrorBody(text)}`)
+      let models: ImageModel[]
+      try { models = parseImageModels(JSON.parse(text)) } catch { return fail('invalid model list') }
+      return models.length ? { lineId, status: 'available', models: this.redactJson(models) as ImageModel[] } : { lineId, status: 'none' }
+    } catch (error) {
+      return fail(controller.signal.aborted ? 'timeout' : (error as { redirect?: boolean }).redirect ? 'redirect refused' : errorText(error))
+    } finally { clearTimeout(timer); release() }
+  }
+  /**
+   * The only response that carries a key (spec「复制线路 Key」): one saved, complete, direct line,
+   * on an explicit POST. Never Access values, never logged, no gateway traffic.
+   */
+  async lineKey(body: unknown): Promise<Response> {
+    const deny = () => Response.json({ error: 'MAGPIE_LINE_KEY_UNAVAILABLE' }, { status: 400, headers: { 'cache-control': 'no-store' } })
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || typeof (body as { lineId?: unknown }).lineId !== 'string') return deny()
+    const saved = this.loadConfig().lines.find(line => line.id === (body as { lineId: string }).lineId)
+    if (!saved || saved.accessMode !== 'direct') return deny()
+    let resolved: ResolvedLine
+    try { resolved = await this.resolveLine(saved) } catch { return deny() }
+    if (!this.completeness(resolved)) return deny()
+    return Response.json({ key: resolved.key }, { headers: { 'cache-control': 'no-store' } })
+  }
 
   config(): LineSettings[] { return this.loadConfig().lines }
   async dispose() { this.disposed = true; this.current.bgAbort.abort(); this.selector.dispose(); await this.transport.dispose() }
