@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.7.6 — 未发布
+## Unreleased
+
+- **侧栏用量卡不再挤坏 footer 里的邻居（#15，感谢 @abworks-dev）。** 宿主把各插件的 `sidebar.footer.action` 入口放在同一条 footer flex 行里，却不告诉插件这一行还有几个占用者；以前只要侧栏展开就渲染完整卡片，和别的插件按钮同行、或移动端 footer 纵向堆叠时会把文字挤断。新增 `footer-lane` 容量契约（取自 ds-harness-remote v0.6.7，MIT），只看「占用数」和「行宽」：侧栏展开且独占一行时保留原来的手风琴卡片；侧栏收起、同行有邻居或 footer 纵向堆叠时收成 36×36 图标，点开是原来的 320px 浮层；量不到 footer 行时保守保留卡片。维护者补充：`THIRD-PARTY-NOTICES` 登记 ds-harness-remote 的 MIT 许可与版权，文件头注明哪些部分逐字来自上游、哪些是本插件新增；展开侧栏首次渲染直接用卡片形态，不再先闪一帧图标；README 同步新形态。
 
 - **修复模型选择器与设置页的模型分组顺序不一致：路由组在设置页置顶，却在选择器里按网关返回顺序排在其它厂商之后。** 选择器里的分组顺序来自路由注册顺序（`knownOwners` 的首次出现顺序），设置页却把「路由组」分区硬置顶，两者用了两套顺序来源。新增规范顺序 `orderOwners`（路由组最前，其余按首次出现顺序，稳定排序）；路由注册（`MagpieRuntime.routeSet`）与设置页分组（`MagpieRuntime.providerOrder`，供 `/settings` 视图的两处 groups 使用）都改用它，`Magpie (Routing)` 现在与设置页「路由组」分区一致地排在最前，其它厂商也按同一顺序列出。已保存的 `knownOwners` 顺序不变，升级无需重选。
 

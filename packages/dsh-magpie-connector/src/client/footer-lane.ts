@@ -1,8 +1,11 @@
 /**
- * Reference implementation copied from ds-harness-remote 0.6.7 (MIT).
- * Source: https://github.com/liguobao/ds-harness-remote/blob/main/packages/plugin/src/client/footer-lane.ts
+ * Reference implementation copied from ds-harness-remote v0.6.7 (MIT,
+ * Copyright (c) 2026 DSH Remote contributors; see THIRD-PARTY-NOTICES).
+ * Source: https://github.com/liguobao/ds-harness-remote/blob/v0.6.7/packages/plugin/src/client/footer-lane.ts
  * Part of the DSH plugin UI conventions (unofficial community conventions).
- * Keep the exported names: consumers copy this file verbatim.
+ * Everything above the "Card occupants" section is verbatim upstream; keep the
+ * exported names. The card-occupant helpers (`cardFormFor`, `watchFooterCard`)
+ * are local additions of this plugin and are not part of the upstream file.
  */
 
 /**

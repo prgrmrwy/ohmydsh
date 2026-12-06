@@ -51,8 +51,10 @@ export function SidebarUsage({ api, wide = true }: SidebarUsageProps) {
   const [notice, setNotice] = useState('')
   // §25 option A: the card is only shown while it owns the footer lane; with a
   // neighbour (or in the mobile footer stack) it collapses to a 36x36 icon.
-  const [cardForm, setCardForm] = useState<FooterCardForm>('icon')
-  const previousForm = useRef<FooterCardForm>('icon')
+  // Start from the pre-lane form (card when wide) so a solo wide card does not
+  // flash as an icon for one frame before the first footer measurement.
+  const [cardForm, setCardForm] = useState<FooterCardForm>(wide ? 'card' : 'icon')
+  const previousForm = useRef<FooterCardForm>(cardForm)
   const laneRef = useRef<HTMLElement | null>(null)
   const anchorRef = useRef<HTMLElement | null>(null)
   const wideRef = useRef(wide)
