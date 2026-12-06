@@ -196,6 +196,8 @@ export const settingsCss = `
 .dmg-sidebar-foot b{font-weight:400;color:var(--dsw-alias-label-secondary)}
 .dmg-sidebar-error{margin:3px 0 0;font-size:10.5px;line-height:15px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
 .dmg-sidebar-rail{width:36px;height:36px;flex:none;border:0;border-radius:var(--dsw-radius-md,12px);background:transparent;color:var(--dsw-alias-label-secondary);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.dmg-sidebar-rail.is-inline{margin:4px 2px}
+.dmg-sidebar-rail.is-inline .dmg-sidebar-bird{width:18px;height:18px}
 .dmg-sidebar-rail:hover,.dmg-sidebar-rail[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dmg-sidebar-rail:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
 .dmg-sidebar-rail .dmg-sidebar-bird{width:18px;height:18px;background-color:var(--dsw-alias-label-primary)}
