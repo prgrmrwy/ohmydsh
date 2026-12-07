@@ -864,30 +864,39 @@ function ImageGenHandoff({ settings, api }: { settings: SettingsView; api: Api }
     if (!isOk(response) || typeof key !== 'string' || !key) throw new Error('unavailable')
     return key
   })
-  const button = (id: string, label: string, onClick: () => void) => h('button', { key: id, type: 'button', className: 'dmg-button', 'data-copy': id, onClick },
-    copy[id] === 'copied' ? t('imageGenCopied') : copy[id] === 'failed' ? t('imageGenCopyFailed') : label)
+  const button = (id: string, label: string, onClick: () => void) => h('button', { key: id, type: 'button', className: 'dmg-button', 'data-copy': id, 'aria-label': label, onClick },
+    copy[id] === 'copied' ? t('imageGenCopied') : copy[id] === 'failed' ? t('imageGenCopyFailed') : t('imageGenCopy'))
+  /** One label · value · copy row of the field grid; the label cell stays empty for follow-up models. */
+  const field = (id: string, label: string, value: ReturnType<typeof h>, copyLabel: string, onCopy: () => void) => [
+    h('span', { key: `${id}:l`, className: 'dmg-ig-label' }, label),
+    h('span', { key: `${id}:v`, className: 'dmg-ig-value' }, value),
+    button(id, copyLabel, onCopy),
+  ]
   const index = new Map((settings.lines ?? []).map((line, i) => [line.id, { line, n: i + 1 }]))
   return h('section', { className: 'dmg-panel', 'data-image-gen': '' },
-    h('h3', null, t('imageGenTitle')),
+    h('div', { className: 'dmg-card-title' },
+      h('h3', null, t('imageGenTitle')),
+      h('button', { type: 'button', className: 'dmg-button', 'data-image-gen-refresh': '', disabled: busy, onClick: () => { void load(true) } }, busy ? t('imageGenDetecting') : t('imageGenRefresh'))),
     h('p', { className: 'dmg-hint' }, t('imageGenHint')),
-    h('button', { type: 'button', className: 'dmg-button', disabled: busy, onClick: () => { void load(true) } }, busy ? t('imageGenDetecting') : t('imageGenRefresh')),
     // Quiet like the line UI: an older host or a failed read is stated, never announced.
     error ? h('p', { className: 'dmg-hint', 'data-image-gen-error': '' }, `${t('imageGenStatus_error')}：${error}`) : null,
     lines?.length === 0 ? h('p', { className: 'dmg-hint' }, t('imageGenNoLines')) : null,
-    ...(lines ?? []).map(result => {
+    lines?.length ? h('div', { className: 'dmg-cards' }, ...lines.map(result => {
       const saved = index.get(result.lineId)
       const name = t('lineIndex', { n: String(saved?.n ?? '?') })
       const baseUrl = saved?.line.baseUrl ?? ''
-      return h('div', { key: result.lineId, className: 'dmg-image-gen-line', 'data-line': result.lineId, 'data-status': result.status },
-        h('strong', null, name), ' ',
-        h('span', null, t(`imageGenStatus_${result.status}` as MagpieKey)),
-        result.reason ? h('span', { className: 'dmg-hint' }, ` ${result.reason}`) : null,
-        result.status === 'available' ? h('div', null,
-          button(`url:${result.lineId}`, t('imageGenCopyUrl'), () => { void write(`url:${result.lineId}`, async () => baseUrl) }),
-          button(`key:${result.lineId}`, t('imageGenCopyKey'), () => { void copyKey(result.lineId) }),
-          ...(result.models ?? []).map(model => h('span', { key: model.id }, h('code', null, model.id),
-            button(`model:${result.lineId}:${model.id}`, t('imageGenCopyModel'), () => { void write(`model:${result.lineId}:${model.id}`, async () => model.id) })))) : null)
-    }),
+      const id = result.lineId
+      return h('div', { key: id, className: 'dmg-card dmg-image-gen-line', 'data-line': id, 'data-status': result.status },
+        h('div', { className: 'dmg-card-title' },
+          h('strong', null, name),
+          h('span', { className: 'dmg-ig-status', 'data-tone': result.status === 'available' ? 'ok' : result.status === 'error' ? 'error' : 'muted' }, t(`imageGenStatus_${result.status}` as MagpieKey))),
+        result.reason ? h('p', { className: 'dmg-hint' }, result.reason) : null,
+        result.status === 'available' ? h('div', { className: 'dmg-ig-fields' },
+          ...field(`url:${id}`, t('imageGenFieldUrl'), h('code', null, baseUrl), t('imageGenCopyUrl'), () => { void write(`url:${id}`, async () => baseUrl) }),
+          ...field(`key:${id}`, t('imageGenFieldKey'), h('span', { className: 'dmg-ig-mask', 'aria-hidden': 'true' }, '••••••••'), t('imageGenCopyKey'), () => { void copyKey(id) }),
+          ...(result.models ?? []).flatMap((model, i) => field(`model:${id}:${model.id}`, i === 0 ? t('imageGenFieldModel') : '', h('code', null, model.id), t('imageGenCopyModel'),
+            () => { void write(`model:${id}:${model.id}`, async () => model.id) }))) : null)
+    })) : null,
     lines?.some(line => line.status === 'available') ? h('p', { className: 'dmg-hint' }, t('imageGenClipboardNote')) : null)
 }
 

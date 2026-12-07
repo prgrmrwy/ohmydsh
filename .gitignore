@@ -51,3 +51,6 @@ worktree-session-architecture.html
 # removed. Build state left on machines that used it (.upstream/, .launcher*,
 # lib/ ...) is regenerable garbage; keep it out of `git status` and never commit it.
 packages/dsh-pet/compat/
+
+# dsh-image-gen saves generated images under <workspace>/dsh-image-gen/
+/dsh-image-gen/
