@@ -36,7 +36,8 @@ test('test_routing_settings_01 spec Scenario "路由组只受 routing 键控制"
     { provider: 'opencode-go', models: [{ id: 'opencode-go/kimi-k3', visible: true }] },
     routing([{ id: 'group/ds', name: 'ds', routingKind: 'custom', visible: true }, { id: 'auto/glm-5', name: 'GLM-5', routingKind: 'auto', visible: true }]),
   ] })
-  expect(panels()).toEqual(['routing', 'opencode-go'])
+  // panels keep the host's group order (the model picker's), with no client-side routing pin
+  expect(panels()).toEqual(['opencode-go', 'routing'])
   expect(rows('routing')).toEqual(['group/ds', 'auto/glm-5'])
   expect(rows('opencode-go')).toEqual(['opencode-go/kimi-k3'])
   expect(text(panel('routing').querySelector('[data-model="group/ds"]'))).toContain(zh.routingKindCustom)

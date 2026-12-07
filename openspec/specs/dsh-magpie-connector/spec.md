@@ -1463,7 +1463,7 @@ dispose SHALL 移除本插件经有效注册句柄拥有的全部 route，SHALL 
 
 ### Requirement: 归属 route 持久
 
-插件 SHALL 把见过的归属键保存在设置的 `knownOwners`：按准入顺序排列的去重数组（同一次同步中 `routing` 先于其它新归属准入，其余按目录中首次出现顺序），元素满足归属键规则（小写、1–48 字符、`^[a-z0-9][a-z0-9._-]*$`），最多 32 个。
+插件 SHALL 把见过的归属键保存在设置的 `knownOwners`：去重数组，顺序为最近一次成功目录同步的分组顺序（见下文「分组顺序」），元素满足归属键规则（小写、1–48 字符、`^[a-z0-9][a-z0-9._-]*$`），最多 32 个。
 
 **加载校验**：插件启动时 SHALL 在注册任何 route、解析任何凭据、发起任何网络请求之前校验 `knownOwners`：缺失视为空数组；不是数组、元素不是合法归属键、含重复或超过 32 个时，整个 `knownOwners` 视为空数组（不做部分修复），设置响应 SHALL 报告 `knownOwnersReset: true`，插件 SHALL NOT 为此改写设置文件，直到下一次合法的 `knownOwners` 写入。`knownOwners` 的异常 SHALL NOT 影响线路、凭据与偏好的加载。
 
@@ -1477,9 +1477,10 @@ dispose SHALL 移除本插件经有效注册句柄拥有的全部 route，SHALL 
 **归属追加与发布**（目录同步成功、且仍是当前代且未 dispose 时）：
 1. 按目录中首次出现顺序收集新归属键，其中 `routing`（见「按网关归属注册 route」）排在本次新归属的最前面，依次准入直至 `knownOwners` 满 32 个；超出者不准入，设置响应报告 `ownerLimitReached: true` 与被拒绝列表。
 2. 先提交目录（已注册 route 立即可列举到新目录）。
-3. 若有准入的新归属：以「当前 `knownOwners` + 新归属」写入设置。写入失败 → 不扩大 route 集合，设置响应 `lastSyncErrorKind` 为 `settings`，转第 4 步只用原集合发布。
+3. 以「当前 `knownOwners` + 新归属」为集合，按「分组顺序」排序；结果与当前 `knownOwners`（含顺序）不同时写入设置。写入失败 → 不扩大 route 集合、不改变顺序，设置响应 `lastSyncErrorKind` 为 `settings`，转第 4 步只用原集合（原顺序）发布。
 4. 发布：已有句柄时以（写入成功则扩大后、否则原有的）完整集合调用 `replace`；还没有句柄且集合非空、且未处于启动失败状态时调用 `registerAdapter`（失败按上一条「首次 `registerAdapter` 抛错」处理）。目录有变化而 route 集合不变时也 SHALL 调用 `replace`，使已打开的选择器收到 `llm/adapters-updated`。
 5. `replace` 抛 `DUPLICATE_ADAPTER` / `INVALID_ADAPTER` → 从 `knownOwners` 撤回本次新增并写回；随后以原集合再 `replace` 一次以发布目录变化。撤回写入失败时，设置响应 SHALL 报告 `lastSyncErrorKind: registration` 与冲突 route id，内存中的 `knownOwners` 仍撤回；下次启动若因该持久归属冲突，按「首次 `registerAdapter` 抛错」处理。`replace` 抛 `INVARIANT` → 视为已提交，不撤回。
+**分组顺序**：Magpie 是分组顺序的唯一来源（其供应商顺序与路由组顺序体现在 `/models` 的返回顺序中）。每次目录同步成功后，顺序 SHALL 为：本次目录中每个模型实际列入的归属（`routing` 未准入时路由入口按其回退归属计；未准入的归属不参与）按首次出现排列，其后是本次目录中没有出现的已知归属，保持它们原来的相对顺序。路由注册顺序（宿主选择器的分组顺序）与设置页模型分组顺序 SHALL 都取 `knownOwners` 的这一顺序；插件 SHALL NOT 另外把 `routing` 或任何归属固定置顶，设置页客户端 SHALL 按 host 给出的分组顺序渲染。仅顺序变化也 SHALL 经 `replace` 发布，使选择器无需重启 Host 即重排；设置页「刷新模型列表」即是一次目录同步。准入优先级（`routing` 先准入）只决定名额，不决定位置。宿主自身的分组规则（如 DeepSeek 分组置顶、空组隐藏）不在插件控制范围内。
 - dispose 后（含首次注册之前 dispose），晚到的同步结果 SHALL NOT 写入设置、SHALL NOT 调用 `registerAdapter` / `replace`。
 - 归属键从目录中消失时，对应 route SHALL 保留注册（列举为空，宿主隐藏空组），SHALL NOT 从 `knownOwners` 删除。删除线路、切换线路、禁用插件都 SHALL NOT 清空 `knownOwners`。`ownerLimitReached` 只在不再有被拒绝的归属键时清除；清空 `knownOwners` 需用户手动编辑设置文件，README 说明这会使保存在被移除 route 上的选择失效。
 
@@ -1561,19 +1562,37 @@ dispose SHALL 移除本插件经有效注册句柄拥有的全部 route，SHALL 
 
 - **GIVEN** `knownOwners` 已有 30 个
 - **WHEN** 目录同步按顺序返回新归属 `za`、`zb`、`zc` 的模型；之后网关不再返回 `zc`，再同步一次
-- **THEN** 第一次后 `knownOwners` 追加 `za`、`zb` 达到 32 个，注册其 route；不注册 `dsh-magpie-connector-zc`，任何 route 都不列出 `zc` 的模型；设置响应 `ownerLimitReached` 为 `true`、被拒绝列表为 `["zc"]`；第二次后 `ownerLimitReached` 为 `false`
+- **THEN** 第一次后 `knownOwners` 为 `za`、`zb` 加原 30 个（按分组顺序，目录中出现的在前）共 32 个，注册其 route；不注册 `dsh-magpie-connector-zc`，任何 route 都不列出 `zc` 的模型；设置响应 `ownerLimitReached` 为 `true`、被拒绝列表为 `["zc"]`；第二次后 `ownerLimitReached` 为 `false`
 
 #### Scenario: routing 在同一次同步中优先准入
 
 - **GIVEN** `knownOwners` 已有 31 个且不含 `routing`
 - **WHEN** 目录同步按顺序返回新归属 `zz` 的模型和 `group/ds`（`owned_by: "opencode-go"`）
-- **THEN** `knownOwners` 的最后一项为 `routing`（前 31 项不变），达到 32 个并注册 `dsh-magpie-connector-routing`，其列举含 `group/ds`；`zz` 不准入，设置响应 `ownerLimitReached` 为 `true`、被拒绝列表为 `["zz"]`
+- **THEN** `knownOwners` 的第一项为 `routing`（其后 31 项保持原顺序），达到 32 个并注册 `dsh-magpie-connector-routing`，其列举含 `group/ds`；`zz` 不准入，设置响应 `ownerLimitReached` 为 `true`、被拒绝列表为 `["zz"]`
 
-#### Scenario: 首次同步时 routing 排在最前
+#### Scenario: 首次同步时 knownOwners 按网关目录顺序
 
 - **GIVEN** 首次安装、`knownOwners` 为空
 - **WHEN** 目录同步按顺序返回 `claude/a`（`owned_by: "claude"`）与 `group/ds`
-- **THEN** `knownOwners` 恰为 `["routing","claude"]`
+- **THEN** `knownOwners` 恰为 `["claude","routing"]`
+
+#### Scenario: 分组顺序跟随网关目录，选择器与设置页同序
+
+- **GIVEN** `knownOwners` 为 `["opencode-go","claude"]`
+- **WHEN** 目录同步按顺序返回 `group/ds`（`owned_by: "opencode-go"`）、`claude/claude-fable-5-2`、`opencode-go/kimi-k3`
+- **THEN** `knownOwners` 为 `["routing","claude","opencode-go"]`；宿主 provider 列表中本插件 route 依次为 `-routing`、`-claude`、`-opencode-go`；设置响应 `groups` 的 provider 依次为 `routing`、`claude`、`opencode-go`
+
+#### Scenario: 网关调整顺序后刷新模型列表即重排，无需重启
+
+- **GIVEN** 目录为 `group/ds`、`claude/a`、`codex/b`，本插件 route 依次为 routing、claude、codex
+- **WHEN** 网关目录改为 `codex/b`、`claude/a`、`group/ds`，用户在设置页点「刷新模型列表」（`resync: true`）
+- **THEN** 不重启 Host，route 依次为 codex、claude、routing；设置页分组同序；`knownOwners` 为 `["codex","claude","routing"]`
+
+#### Scenario: 目录中暂缺的已知归属保留在后
+
+- **GIVEN** `knownOwners` 为 `["deepseek","claude","routing","opencode-go"]`
+- **WHEN** 目录依次列出路由入口、`claude` 与未准入归属 `zz` 的模型
+- **THEN** 顺序为 `["routing","claude","deepseek","opencode-go"]`；若 `routing` 不在 `knownOwners` 中，路由入口按其回退归属计位置
 
 #### Scenario: 名额已满时 routing 被拒绝并报告
 

@@ -24,16 +24,17 @@ test('test_routing_owners_01 spec Scenario "routing 在同一次同步中优先�
   const existing = owners(31)
   const host = await mount([{ id: 'zz/m', owned_by: 'zz' }, { id: 'group/ds', owned_by: 'opencode-go' }], { knownOwners: existing })
   await until(() => host.ownRoutes().includes(route('routing')), 'routing route')
-  expect(knownOwners(host.home)).toEqual([...existing, 'routing'])
+  expect(knownOwners(host.home)).toEqual(['routing', ...existing])
   expect((await host.llm.listModels(route('routing'))).map(m => m.id)).toEqual(['group/ds'])
   const body = await until(async () => { const v = await view(host); return v.ownerLimitReached ? v : undefined }, 'limit reported')
   expect(body.rejectedOwners).toEqual(['zz'])
 })
 
-test('test_routing_owners_02 spec Scenario "首次同步时 routing 排在最前"', async () => {
+test('test_routing_owners_02 spec Scenario "首次同步时 knownOwners 按网关目录顺序"', async () => {
   const host = await mount([{ id: 'claude/a', owned_by: 'claude' }, { id: 'group/ds', owned_by: 'opencode-go' }])
   await until(() => host.ownRoutes().length >= 2, 'routes')
-  expect(knownOwners(host.home)).toEqual(['routing', 'claude'])
+  // routing is admitted first, but its place follows the catalog (Magpie's own order), not a pin
+  expect(knownOwners(host.home)).toEqual(['claude', 'routing'])
 })
 
 test('test_routing_owners_03 spec Scenario "名额已满时 routing 被拒绝并报告"', async () => {

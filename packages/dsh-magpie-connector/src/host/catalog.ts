@@ -21,14 +21,25 @@ export const ownerOfRoute = (route: string): string => isMagpieRoute(route) ? ro
 export const ROUTING_OWNER = 'routing'
 /**
  * Canonical owner order shared by route registration (the model picker) and the settings page:
- * the routing group first, every other owner in its first-seen order. `Array.prototype.sort` is
- * stable, so the relative order of the remaining owners is preserved.
+ * `knownOwners` as persisted (deduplicated). The gateway is the single source of the order —
+ * {@link orderByCatalog} rewrites it after every successful catalog sync — so nothing is pinned here.
  */
-export const orderOwners = (owners: readonly string[]): string[] => {
+export const orderOwners = (owners: readonly string[]): string[] => [...new Set(owners)]
+/**
+ * Owners in the order the gateway lists them (Magpie's own provider and routing-group order): the
+ * route each catalog model lists under, in first-seen order, then the known owners absent from this
+ * catalog in their previous relative order. Only `owners` are placed; a routing entry counts under
+ * its vendor fallback while `routing` is not admitted, exactly as it is listed.
+ */
+export const orderByCatalog = (catalog: readonly Pick<CatalogModel, 'owner' | 'fallbackOwner'>[], owners: readonly string[]): string[] => {
+  const known = new Set(owners)
   const seen = new Set<string>()
-  return owners
-    .filter(owner => (seen.has(owner) ? false : (seen.add(owner), true)))
-    .sort((a, b) => Number(b === ROUTING_OWNER) - Number(a === ROUTING_OWNER))
+  for (const model of catalog) {
+    const owner = model.fallbackOwner !== undefined && !known.has(model.owner) ? model.fallbackOwner : model.owner
+    if (known.has(owner)) seen.add(owner)
+  }
+  for (const owner of owners) seen.add(owner)
+  return [...seen]
 }
 /**
  * Provider group keys in that same owner order, so the settings page lists groups exactly as the

@@ -6,7 +6,7 @@ import {
 } from './settings.js'
 import { GatewayTransport, validateIdentity, type ConnectionIdentity } from './transport.js'
 import { LineSelector, type Probe } from './selection.js'
-import { DEFAULT_IMAGE_POLICY, ROUTING_OWNER, mapCatalog, orderOwners, orderProviders, routeOf, type CatalogModel, type ImagePolicy } from './catalog.js'
+import { DEFAULT_IMAGE_POLICY, ROUTING_OWNER, mapCatalog, orderByCatalog, orderOwners, orderProviders, routeOf, type CatalogModel, type ImagePolicy } from './catalog.js'
 import { acceptsImagesFor, hasDeclaredModalities } from './image-input.js'
 import { parseImageModels, type ImageLineResult, type ImageModel } from './image-lines.js'
 import type { PublishResult } from './registrar.js'
@@ -402,9 +402,12 @@ export class MagpieRuntime {
     this.rejectedOwners = fresh.slice(admit.length)
     if (this.registrationError) return
     const previous = this.owners
+    // Admission decides WHO is known; the gateway's catalog decides the ORDER (Magpie's own provider
+    // and routing-group order), persisted so the next start registers in the last-seen order.
+    const next = orderByCatalog(catalog, [...previous, ...admit])
     let added = false
-    if (admit.length) {
-      try { this.writeSettings({ knownOwners: [...previous, ...admit] }); this.owners = [...previous, ...admit]; added = true }
+    if (next.join('\n') !== previous.join('\n')) {
+      try { this.writeSettings({ knownOwners: next }); this.owners = next; added = true }
       catch { gen.lastSyncErrorKind = 'settings'; gen.lastSyncError = 'MAGPIE_SETTINGS_WRITE_FAILED: could not save known owners' }
     }
     const result = this.emit(this.routeSet())
