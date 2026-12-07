@@ -57,6 +57,8 @@ whenToUse: 用户要把手机相册/视频归入 NAS 共享空间、补齐上次
 
    地名要加进 `DEFAULT_REGIONS` 或 `--regions-file`，之后才会被当成锚点来源。
 
+   更精确的做法是 `--assign-csv`（`name,lat,lon,radius_km`，按行顺序首中即用）：先按库内锚点匹配，匹配不到才套规则，适合「这一簇坐标就是某次行程」的情况（如 2019-10 土耳其写成 6 条伊斯坦布尔/卡帕多奇亚/安塔利亚/棉花堡/伊兹密尔/费特希耶规则），不会像放大 `--max-km` 那样误伤邻近地区。
+
 4. **正式跑**（默认 copy，不删来源）：
 
    ```bash
@@ -70,6 +72,22 @@ whenToUse: 用户要把手机相册/视频归入 NAS 共享空间、补齐上次
 6. **留档**：把这次来源、数量、未知簇处理方式补进布局说明文档的「导入记录」；清单留在 `import-<ts>/` 不要删。
 
 7. **是否删除来源**：只有用户明确同意后才加 `--cleanup-source`（会再写 `cleanup-source.csv`，只删全部校验通过的 copy 源文件）。
+
+## 整机内部存储备份怎么提（如 `/volume1/backup/ALN-AL00`）
+
+1. 先盘结构再动手：`os.walk` 统计媒体分布，别一上来就 `--input` 整机。
+2. 真正是相册的通常只有一处，例如小米 `MIUI/Gallery/最近项目(6)`（1167 个，3.2GB）；其余多半是资源目录。
+3. **隐藏目录默认跳过**（`.cache`、`.thumbnails`、`.File_Recycle` 等）：`huawei/Themes/.cache` 是主题/壁纸预览（自带 `.nomedia`），`Movies/.thumbnails` 是视频缩略图，都不是相册原图。确实要提时加 `--include-hidden`，并单独给来源桶。
+4. 非 DCIM/Pictures 结构必须配 `--source-map`（`相对路径前缀|来源名`），否则无 GPS 的文件会全落进同一个顶层目录名。示例：
+
+   ```
+   MIUI/Gallery|Gallery
+   Download/com.huawei.distributedpasteboard|Clipboard
+   Huawei Share|HuaweiShare
+   ```
+
+5. 整机备份里常混着多个老行程；先 `--dry-run` 看「未知 GPS 簇」，再逐簇写 `--assign-csv`，直到「未匹配」清零。
+6. 去重要多根：老视频可能在 `/volume1/video`，用 `--dedupe-extra /volume1/video` 一起比，避免重复入库。
 
 ## 硬规则（踩过坑的）
 
@@ -93,8 +111,11 @@ whenToUse: 用户要把手机相册/视频归入 NAS 共享空间、补齐上次
 --photo-root PATH    默认 /volume1/photo（测试时改成假库！）
 --state-dir PATH     默认 /volume1/backup/phonemig
 --regions-file FILE  地名列表，一行一个（覆盖内置）
---region-map FILE    新锚点 CSV: name,lat,lon
---assume-region NAME 本批有 GPS 的文件全归此名
+--region-map FILE    新锚点 CSV: name,lat,lon（走 --max-km 半径）
+--assign-csv FILE    归属规则 CSV: name,lat,lon,radius_km（库内锚点优先，未命中才套，首中即用）
+--source-map FILE    来源目录映射，每行 相对路径前缀|来源名（非 DCIM/Pictures 结构必配）
+--dedupe-extra PATH  额外去重根，可重复（如 /volume1/video）
+--include-hidden     连隐藏目录里的媒体一起提（默认跳过 .cache/.thumbnails）
 --unknown-dir DIR    未知 GPS 的文件放这里（默认不导入只报告）
 --max-km 30          就近匹配半径
 --mode copy|move     默认 copy

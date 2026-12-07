@@ -335,11 +335,11 @@ def sha256_file(path, chunk=1024 * 1024):
     return h.hexdigest()
 
 
-def walk_media(root, skip_screenshot=False):
+def walk_media(root, skip_screenshot=False, include_hidden=False):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d != "@eaDir" and not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if d != "@eaDir" and (include_hidden or not d.startswith("."))]
         for fn in filenames:
-            if fn.startswith("."):
+            if fn.startswith(".") and not include_hidden:
                 continue
             if os.path.splitext(fn)[1].lower() not in MEDIA_EXT:
                 continue
@@ -388,6 +388,15 @@ class Cache:
             json.dump(self.data, f, ensure_ascii=False)
         os.replace(tmp, self.path)
         self.dirty = False
+
+
+def map_source(path, input_root, source_rules):
+    """先按 --source-map 的前缀匹配，再回落到手机目录结构推断。"""
+    rel = os.path.relpath(path, input_root).replace(os.sep, "/")
+    for pre, nm in source_rules:
+        if rel.startswith(pre + "/") or rel == pre:
+            return nm
+    return phone_source_dir(path, input_root)
 
 
 def phone_source_dir(path, input_root):
@@ -479,12 +488,16 @@ def main():
     ap.add_argument("--state-dir", default=DEFAULT_STATE_DIR)
     ap.add_argument("--regions-file", help="地名列表文件，一行一个；缺省用内置列表")
     ap.add_argument("--region-map", help="CSV: name,lat,lon —— 给新地名加锚点")
+    ap.add_argument("--assign-csv", help="归属规则 CSV: name,lat,lon,radius_km（库内锚点匹配不到时按行顺序套用）")
+    ap.add_argument("--source-map", help="来源目录映射，每行 相对路径前缀|来源名")
+    ap.add_argument("--dedupe-extra", action="append", default=[], help="额外去重根目录（可重复），如 /volume1/video")
     ap.add_argument("--assume-region", help="本批所有有 GPS 的文件都归到这个地名")
     ap.add_argument("--unknown-dir", help="无法判断地域的文件放这里（相对 photo-root）；缺省不导入只报告")
     ap.add_argument("--max-km", type=float, default=DEFAULT_MAX_KM, help="就近匹配半径（默认 30km）")
     ap.add_argument("--mode", choices=["copy", "move"], default="copy")
     ap.add_argument("--cleanup-source", action="store_true", help="copy 校验通过后删除来源文件（记录清单）")
     ap.add_argument("--include-screenshots", action="store_true")
+    ap.add_argument("--include-hidden", action="store_true", help="连隐藏目录（.cache/.thumbnails 等）里的媒体一起提")
     ap.add_argument("--no-dedupe", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--verbose", action="store_true", help="逐文件打印判定过程（stderr）")
@@ -505,6 +518,28 @@ def main():
     if args.regions_file:
         with open(args.regions_file, encoding="utf-8") as f:
             regions = [x.strip() for x in f if x.strip() and not x.startswith("#")]
+    assign_rules = []
+    if args.assign_csv:
+        with open(args.assign_csv, encoding="utf-8") as f:
+            for row in csv.reader(f):
+                if not row or row[0].startswith("#"):
+                    continue
+                if len(row) >= 4:
+                    assign_rules.append((row[0].strip(), float(row[1]), float(row[2]), float(row[3])))
+    source_rules = []
+    if args.source_map:
+        with open(args.source_map, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "|" in line:
+                    pre, nm = line.split("|", 1)
+                elif "," in line:
+                    pre, nm = line.split(",", 1)
+                else:
+                    continue
+                source_rules.append((pre.strip().strip("/"), nm.strip()))
     extra_anchors = []
     if args.region_map:
         with open(args.region_map, encoding="utf-8") as f:
@@ -520,7 +555,7 @@ def main():
     os.makedirs(index_dir, exist_ok=True)
 
     log("== 扫描来源：%s" % input_root)
-    all_files = list(walk_media(input_root))
+    all_files = list(walk_media(input_root, include_hidden=args.include_hidden))
     shots = [p for p in all_files if is_screenshot_path(p)]
     screenshots = [] if args.include_screenshots else shots
     shot_set = set(screenshots)
@@ -534,7 +569,11 @@ def main():
         log("  使用 --assume-region=%s（有 GPS 的文件强制归此）" % args.assume_region)
 
     log("== 建库内大小索引（去重用）")
-    size_index = {} if args.no_dedupe else build_size_index(photo_root)
+    size_index = {}
+    if not args.no_dedupe:
+        for root in [photo_root] + [os.path.abspath(x) for x in args.dedupe_extra]:
+            for sz, paths in build_size_index(root).items():
+                size_index.setdefault(sz, []).extend(paths)
     hash_cache = Cache(os.path.join(index_dir, "hashes.json"))
 
     rows = []
@@ -601,6 +640,12 @@ def main():
                 region = args.assume_region
             else:
                 region, dist, hint = nearest_region(anchors, lat, lon, args.max_km)
+                if not region and assign_rules:
+                    for nm, rlat, rlon, rkm in assign_rules:
+                        d = haversine_km(lat, lon, rlat, rlon)
+                        if d <= rkm:
+                            region, dist, hint = nm, d, nm
+                            break
                 if extra_anchors:
                     region2, dist2, hint2 = nearest_region(extra_anchors, lat, lon, args.max_km)
                     if region2:
@@ -624,7 +669,7 @@ def main():
                     u["taken"].append(info.get("taken", ""))
                 continue
         else:
-            srcname = phone_source_dir(src, input_root)
+            srcname = map_source(src, input_root, source_rules)
             dest_dir = os.path.join(photo_root, "手机杂项", srcname)
             region = "手机杂项/" + srcname
 
@@ -639,7 +684,7 @@ def main():
         place_counts[region] = place_counts.get(region, 0) + 1
         rows.append({"old_path": src, "new_path": dest, "bytes": st.st_size,
                      "action": "would-" + args.mode if args.dry_run else ("move" if args.mode == "move" else "copy"),
-                     "region": region, "phone_source": phone_source_dir(src, input_root),
+                     "region": region, "phone_source": map_source(src, input_root, source_rules),
                      "taken": info.get("taken", ""),
                      "lat": "" if lat is None else "%.6f" % lat,
                      "lon": "" if lon is None else "%.6f" % lon,
