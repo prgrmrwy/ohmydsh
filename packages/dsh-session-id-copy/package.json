@@ -82,10 +82,10 @@
     "@deepseek-ai/dsh-api-session-controller": "^0.2.2-rc.1",
     "@deepseek-ai/dsh-client-locale": "^0.2.2-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "^0.2.2-rc.1",
-    "@types/node": "^24.19.2",
-    "tsdown": "^0.23.7",
+    "@types/node": "^24.19.4",
+    "tsdown": "^0.23.8",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   },
   "ohmydsh": {
     "docTier": "B"
