@@ -458,3 +458,15 @@ customizations:
     enabled: true
     brief: 出口守卫默认豁免 Magpie 各归属 route（dsh-magpie-connector-<owner>）
     note: 'change guard-provider-exemptions + magpie-owner-routes。逐个列出 Magpie 0.3.0 的归属 route（claude/codex/opencode-go/deepseek/other），仅按真实 route ID 精确匹配，不按前缀；网关新增归属时需在此补列，否则其 Claude 模型按 fail-closed 拦截；本机设置可用 exemptProviders:[] 撤销。删除旧 dsh-magpie-connect 接入，本机数据与旧会话保留。回滚：禁用本 patch 并确认本机配置无显式豁免，再 build+重启。'
+
+  # 第三方(remote):会话内生图;配置由用户在其设置页手填,Magpie 线路信息可从 connector「生图」区块复制
+  - id: dsh-image-gen
+    type: package
+    source: remote
+    spec: dsh-image-gen@0.12.6
+    version: 0.12.6
+    integrity: sha512-c33IyjWssninGawADyExRROSbiep3LA8rAzEXhQq17u4f9grGkXYbrs1iGJ16lLpqc+kzqvcSpJXESbYdq/k4Q==
+    # provenance: upstream npm release, gitHead 9477ad91c17036e33c696ee736f97fabdc05d056.
+    enabled: true
+    brief: 会话内生图/改图(generate_image/edit_image)与画廊;OpenAI 兼容渠道可直连 Magpie
+    note: '第三方 https://github.com/shanliuling/dsh-image-gen(Apache-2.0)。提供 generate_image/edit_image Agent 工具、画廊与工作台,支持 Gemini/OpenAI/OpenAI 兼容中转/Seedream/DashScope/xAI/智谱/ComfyUI 及 codex/grok/antigravity 订阅登录。审查(9477ad9):只读写自身 image-gen 设置与 DSH_IMAGE_GEN_* 凭据,无跨插件发现;运行依赖仅 undici;订阅登录会临时起本机 loopback OAuth 回调(上游 #191:停用后最长监听 10 分钟)。生图请求直连所配 provider,产生对应费用。接 Magpie:设置 › 插件 › 图像生成 选 OpenAI 兼容,粘贴 connector「生图」区块复制的 Base URL 与 Key,模型可留空(#173)。包体约 36MB(含 README 图)。移除:enabled:false → dsh build → 重启。'
