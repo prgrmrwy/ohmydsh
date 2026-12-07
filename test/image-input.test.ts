@@ -70,7 +70,7 @@ it('drops the exceptions a new default already explains', () => {
 
 const credentials = () => ({ describe: async () => ({ configured: false, writable: true }), resolve: async () => undefined, set: vi.fn(), unset: vi.fn() }) as never
 
-it('settings report the policy, store an exception, and reset it with the default', async () => {
+it('settings report the policy and store a per-model exception', async () => {
   const models = catalog()
   const store = new SettingsStore()
   const runtime = new MagpieRuntime(credentials(), store)
@@ -87,17 +87,12 @@ it('settings report the policy, store an exception, and reset it with the defaul
   expect(flags(await viewOf({ imageModel: { model: undeclared, image: false } }))).toEqual([[undeclared, false], [declared, false]])
   expect(store.value.imageOverrides).toEqual({ [undeclared]: false })
 
-  // The default goes off: the exception is no longer meaningful and is dropped.
-  const off = await viewOf({ imageDefault: false })
-  expect(off.imageDefault).toBe(false)
-  expect(flags(off)).toEqual([[undeclared, false], [declared, false]])
+  // Back on: the exception stops differing from the fixed default and is forgotten.
+  expect(flags(await viewOf({ imageModel: { model: undeclared, image: true } }))).toEqual([[undeclared, true], [declared, false]])
   expect(store.value.imageOverrides).toEqual({})
 
-  // With the default off, an opt-in is what gets stored.
-  expect(flags(await viewOf({ imageModel: { model: undeclared, image: true } }))).toEqual([[undeclared, true], [declared, false]])
-  expect(store.value.imageOverrides).toEqual({ [undeclared]: true })
-
-  expect((await settings.handle({ imageDefault: 'yes' })).status).toBe(400)
+  // The master switch is gone: the key is no longer accepted.
+  expect((await settings.handle({ imageDefault: false })).status).toBe(400)
   expect((await settings.handle({ imageModel: { model: 'gone', image: true } })).status).toBe(400)
   await runtime.dispose()
 })
@@ -130,21 +125,12 @@ it('keeps the saved policy when a controller write would cross the limit', async
   await runtime.dispose()
 })
 
-it('applies a default change and a model exception from the same request', async () => {
-  const models = catalog()
+it('ignores a master switch saved by an older version', async () => {
   const store = new SettingsStore()
+  store.value.imageDefault = false
   const runtime = new MagpieRuntime(credentials(), store)
-  runtime.current.catalog = models
-  const settings = new SettingsController(runtime)
-  type View = { imageDefault?: boolean; groups: { models: { id: string; image: boolean }[] }[] }
-
-  const response = await settings.handle({ imageDefault: false, imageModel: { model: undeclared, image: true } })
-  expect(response.status).toBe(200)
-  const view = await response.json() as View
-  expect(view.imageDefault).toBe(false)
-  expect(view.groups.flatMap(group => group.models).map(model => [model.id, model.image])).toEqual([[undeclared, true], [declared, false]])
-  expect(store.value.imageDefault).toBe(false)
-  expect(store.value.imageOverrides).toEqual({ [undeclared]: true })
+  expect(runtime.imagePolicy.default).toBe(true)
+  expect(acceptsImagesFor(catalog()[0]!, runtime.imagePolicy)).toBe(true)
   await runtime.dispose()
 })
 
@@ -162,20 +148,17 @@ it('reports which models the gateway declared, so only those switches lock', asy
   await runtime.dispose()
 })
 
-it('both the default and the exception survive a restart of the settings file', async () => {
+it('a model exception survives a restart of the settings file', async () => {
   const models = catalog()
   const path = join(mkdtempSync(join(tmpdir(), 'magpie-image-')), 'settings.json')
   const first = new MagpieRuntime(credentials(), new SettingsStore(path))
   first.current.catalog = models
-  const settings = new SettingsController(first)
-  expect((await settings.handle({ imageDefault: false })).status).toBe(200)
-  expect((await settings.handle({ imageModel: { model: undeclared, image: true } })).status).toBe(200)
+  expect((await new SettingsController(first).handle({ imageModel: { model: undeclared, image: false } })).status).toBe(200)
   await first.dispose()
 
   const restarted = new MagpieRuntime(credentials(), new SettingsStore(path))
-  expect(restarted.imagePolicy).toEqual({ default: false, overrides: { [undeclared]: true } })
-  expect(acceptsImagesFor(models[0]!, restarted.imagePolicy)).toBe(true)
-  expect(acceptsImagesFor(models[1]!, restarted.imagePolicy)).toBe(false)
-  expect(withImageInput(models[0]!, restarted.imagePolicy).inputModalities).toEqual(['text', 'image'])
+  expect(restarted.imagePolicy).toEqual({ default: true, overrides: { [undeclared]: false } })
+  expect(acceptsImagesFor(models[0]!, restarted.imagePolicy)).toBe(false)
+  expect(withImageInput(models[0]!, restarted.imagePolicy).inputModalities).toEqual(['text'])
   await restarted.dispose()
 })
