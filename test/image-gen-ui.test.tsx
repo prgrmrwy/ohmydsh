@@ -79,6 +79,6 @@ test('a failed clipboard write says so and does not show the key', async () => {
 
 test('refresh asks the host to detect again', async () => {
   const fake = await render()
-  await click('[data-image-gen] > button')
+  await click('[data-image-gen-refresh]')
   expect(fake.calls.at(-1)).toEqual({ method: 'POST', path: 'image-lines', body: { refresh: true } })
 })
