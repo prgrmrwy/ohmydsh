@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { credentialRef, type CredentialProvider, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
-  MAX_LINES, MAX_OWNERS, SettingsStore, isAccessMode, normalizeBaseUrl, validateImageDefault, validateImageOverrides, validateLoadedLines, validateKnownOwners, validatePendingCredentials,
+  MAX_LINES, MAX_OWNERS, SettingsStore, isAccessMode, normalizeBaseUrl, validateImageOverrides, validateLoadedLines, validateKnownOwners, validatePendingCredentials,
   type AccessMode, type CredentialField, type LineSettings, type PendingCredential, type Settings,
 } from './settings.js'
 import { GatewayTransport, validateIdentity, type ConnectionIdentity } from './transport.js'
@@ -181,7 +181,7 @@ export class MagpieRuntime {
    * value falls back to the shipped policy instead of a half-trusted one.
    */
   get imagePolicy(): ImagePolicy {
-    try { return { default: validateImageDefault(this.store.value.imageDefault), overrides: validateImageOverrides(this.store.value.imageOverrides) } } catch { return DEFAULT_IMAGE_POLICY }
+    try { return { default: true, overrides: validateImageOverrides(this.store.value.imageOverrides) } } catch { return DEFAULT_IMAGE_POLICY }
   }
   /**
    * The only settings write path. Synchronous (no await inside), so two writes can never interleave;
@@ -197,7 +197,6 @@ export class MagpieRuntime {
       ...(value.credentialUpdatePending ? { credentialUpdatePending: value.credentialUpdatePending } : {}),
       ...(value.sidebarUsage === true ? { sidebarUsage: true } : {}),
       ...(typeof value.sidebarRefreshMinutes === 'number' ? { sidebarRefreshMinutes: value.sidebarRefreshMinutes } : {}),
-      ...(typeof value.imageDefault === 'boolean' ? { imageDefault: value.imageDefault } : {}),
       ...(value.imageOverrides && Object.keys(value.imageOverrides).length ? { imageOverrides: value.imageOverrides } : {}),
       ...(storedWindows ? { sidebarWindows: storedWindows } : {}),
       ...(this.owners.length ? { knownOwners: this.owners } : {}),
