@@ -248,7 +248,8 @@ test('test_owner_persistence_13 spec Scenario "归属上限按出现顺序截断
   await until(() => host.ownRoutes().includes(route('zb')), 'za/zb registered')
   expect(host.ownRoutes()).toHaveLength(32)
   expect(host.ownRoutes()).not.toContain(route('zc'))
-  expect(readJson(host.home).knownOwners).toEqual([...existing, 'za', 'zb'])
+  // admitted in catalog order; owners absent from this catalog keep their relative order after them
+  expect(readJson(host.home).knownOwners).toEqual(['za', 'zb', ...existing])
   const body = await view(host)
   expect(body.ownerLimitReached).toBe(true)
   expect(body.rejectedOwners).toEqual(['zc'])
