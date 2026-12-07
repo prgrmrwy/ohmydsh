@@ -48,7 +48,7 @@ key SHALL 通过 DSH credentials 服务按线路引用存取（引用规则见�
 
 lines 元素的凭据字段语义 SHALL 为：省略 = 保持该线路现有值；`null` = 清除（仅限可写引用）；字符串 = 写入。整表提交、排序或编辑其它字段时省略凭据 SHALL NOT 清除或改动该线路凭据。
 
-设置响应 SHALL 按线路返回每项凭据的 `configured` / `writable` 状态及其凭据引用名（`refs.key` / `refs.accessClientId` / `refs.accessClientSecret`，不含值）；删除线路时未能清除的凭据 SHALL 在顶层 `retainedCredentials: [{lineId, field}]` 中列出（不含明文，`field` 取 `key` / `accessClientId` / `accessClientSecret`，可包含已删除线路 id）。插件的任何 HTTP 响应、插件设置文件和日志 SHALL NOT 包含任何线路的 key 或 Access 明文。网关返回的任何文本在进入插件的 HTTP 响应或日志之前 SHALL 先脱敏：把所有已配置线路的 key 与 Access 值原文替换为 `[redacted]`。这些文本包括卡片字段、错误原因和生成错误。key 或 Access 凭据来自启动环境（不可写）时，SHALL 拒绝通过插件覆盖或清除该引用。
+设置响应 SHALL 按线路返回每项凭据的 `configured` / `writable` 状态及其凭据引用名（`refs.key` / `refs.accessClientId` / `refs.accessClientSecret`，不含值）；删除线路时未能清除的凭据 SHALL 在顶层 `retainedCredentials: [{lineId, field}]` 中列出（不含明文，`field` 取 `key` / `accessClientId` / `accessClientSecret`，可包含已删除线路 id）。插件的任何 HTTP 响应、插件设置文件和日志 SHALL NOT 包含任何线路的 key 或 Access 明文，唯一例外是「复制线路 Key」要求定义的显式复制路由在成功时返回所请求线路的 key 明文；该例外 SHALL NOT 覆盖 Access 凭据，也 SHALL NOT 覆盖日志、设置文件或任何其它响应。网关返回的任何文本在进入插件的 HTTP 响应或日志之前 SHALL 先脱敏：把所有已配置线路的 key 与 Access 值原文替换为 `[redacted]`。这些文本包括卡片字段、错误原因和生成错误。key 或 Access 凭据来自启动环境（不可写）时，SHALL 拒绝通过插件覆盖或清除该引用。
 
 删除线路 SHALL 移除该线路的设置；该线路可写的 key / Access 凭据 SHALL 一并清除；来自启动环境的凭据 SHALL 保留并在顶层 `retainedCredentials` 中列出。
 
@@ -470,7 +470,7 @@ lines 元素的凭据字段语义 SHALL 为：省略 = 保持该线路现有值�
 - `POST /magpie/quotas/refresh`
 - `POST /magpie/quotas/codex-reset`
 
-带 query 的请求 SHALL 只有两种：`POST /magpie/quotas/refresh` 只允许 `provider`、`user`；`POST /magpie/quotas/codex-reset` 只允许 `user`、`credit`，且 SHALL 同时带这两项。其它组合 SHALL 在发出前被拒绝。`POST /magpie/quotas/codex-reset` SHALL 只由「使用 Codex 重置卡」的确认消费发出，插件的其它路径 SHALL NOT 请求它。
+带 query 的请求 SHALL 只有三种：`GET /models` 只允许 `kind`，且其值 SHALL 恰为 `image`；`POST /magpie/quotas/refresh` 只允许 `provider`、`user`；`POST /magpie/quotas/codex-reset` 只允许 `user`、`credit`，且 SHALL 同时带这两项。其它组合 SHALL 在发出前被拒绝。`POST /magpie/quotas/codex-reset` SHALL 只由「使用 Codex 重置卡」的确认消费发出，插件的其它路径 SHALL NOT 请求它。
 
 插件 SHALL NOT 跟随 HTTP 重定向：收到 3xx 时以错误结束，不向重定向目标发送任何请求。插件 SHALL NOT 请求 Magpie GUI 的 `/api/*`，SHALL NOT 提供 Magpie 账号的登录、退出、添加或删除，SHALL NOT 修改 Magpie 配置。
 
@@ -482,6 +482,8 @@ Access 请求头 SHALL 只附加到启用 Cloudflare Access 且地址为 https �
 两项例外 SHALL NOT 发送 HTTP 请求、SHALL NOT 携带任何凭据，也不受 origin / 白名单 / 重定向规则约束。地址为空或不可解析的线路 SHALL NOT 被连接。
 
 线路检查（见 `magpie-line-selection`）是上述 origin 约束的第三项例外，且只限于单次检查：它 MAY 向被检查线路经过校验的 API 根发送一次 `GET /models`，只使用该线路自己的 bearer key；仅当被检查线路启用 Cloudflare Access 且地址为 https 时附加该线路的 Access 头。它 SHALL NOT 请求其它路径或任何 `/api/*`、SHALL NOT 携带其它线路的凭据，也 SHALL NOT 因被检查线路不是生效线路而改变生效线路、触发目录同步或注册路由。不跟随重定向的规则对它同样适用：检查只向被检查线路发一次 `GET /models`，收到 3xx 后不再向重定向目标或其它路径发请求。
+
+生图能力检测（见「生图能力检测」）是上述 origin 约束的第四项例外：它 MAY 向任一完整的直连线路经过校验的 API 根发送一次 `GET /models?kind=image`，只使用该线路自己的 bearer key。它 SHALL NOT 请求其它路径或任何 `/api/*`、SHALL NOT 携带其它线路的凭据或任何 Access 头、SHALL NOT 跟随重定向，也 SHALL NOT 改变生效线路、触发目录同步或注册路由。目录同步、生成与卡片读写 SHALL NOT 携带 `kind` query。
 
 插件发往网关的请求 SHALL 使用插件自己的直连传输，不经过 DSH 按 `HTTP(S)_PROXY` 安装的全局代理 dispatcher。插件 SHALL NOT 提供插件级代理配置。
 
@@ -544,6 +546,12 @@ Access 请求头 SHALL 只附加到启用 Cloudflare Access 且地址为 https �
 - **GIVEN** 已保存线路 1 启用 Cloudflare Access；被检查的草稿是地址为 https 的直连线路
 - **WHEN** 发起线路检查且草稿 key 有效
 - **THEN** 该请求不出现 `CF-Access-Client-Id` / `CF-Access-Client-Secret`，只带草稿自己的 bearer
+
+#### Scenario: models 的 kind query 受限
+
+- **GIVEN** 生效线路可用
+- **WHEN** 插件传输层被要求发送 `GET /models?kind=video`、`GET /models?kind=image&format=text`、`GET /models?kind=chat,image`、`POST /responses?kind=image`
+- **THEN** 四个请求都在发出前被拒绝，网关 mock 收到 0 个请求；`GET /models?kind=image` 被放行
 
 ### Requirement: 按 provider 分组的模型可见性
 设置页 SHALL 按网关模型的 `owned_by` 分组；没有 `owned_by` 的模型，取 id 中第一个 `/` 之前的部分作为分组。路由入口（设置响应中带 `routingKind` 的模型行，见「路由入口识别」）例外：它们 SHALL 只出现在键为 `routing` 的「路由组」分区，该分区排在所有 provider 分区之前；厂商分区不再包含路由入口。一个 provider 只剩路由入口、且没有该 provider 的用量卡片时，SHALL NOT 显示该 provider 的空分区；有用量卡片时照常显示该分区（只含卡片）。
@@ -1666,3 +1674,103 @@ dispose SHALL 移除本插件经有效注册句柄拥有的全部 route，SHALL 
 - **GIVEN** `codex` 卡片只有 `{name:"30 days", used:0}` 与 `{name:"Image generation", used:50, display:"Unknown"}`，`sidebarWindows` 为 `["weekly"]`
 - **WHEN** 渲染常驻卡
 - **THEN** 回退行为 `(30 days)` 与 `0%`，不是 `Image generation`
+
+### Requirement: 生图能力检测
+
+插件 SHALL 提供按需的生图能力检测，结果按线路给出。检测 SHALL 只在设置页的「生图」区块请求时运行，SHALL NOT 由目录同步、生成、卡片读写或插件启动触发。
+
+每条已保存线路的检测结果 SHALL 是以下之一：
+- `available`：线路完整、接入方式为直连，且一次 `GET {API 根}/models?kind=image` 返回 2xx，并至少含一个生图模型；同时给出模型列表，每项含 `id` 与是否支持编辑（`edit`）；
+- `none`：同样的请求返回 2xx，但没有生图模型；
+- `access`：线路的接入方式为 Cloudflare Access；SHALL NOT 发出任何请求；
+- `incomplete`：线路不完整；SHALL NOT 发出任何请求；
+- `error`：请求失败（非 2xx、3xx、超时、不可达或响应不是合法 JSON），附带脱敏后的原因。
+
+#### Scenario: 能生图的直连线路
+
+- **GIVEN** 完整的直连线路 L1；网关 mock 对 `GET /v1/models?kind=image` 返回 `{data:[{id:"codex/gpt-image-2",kind:"image",modalities:{input:["text"],output:["image"]},supported_endpoint_types:["image-generation"]}]}`
+- **WHEN** 设置页请求生图能力检测
+- **THEN** L1 的结果为 `available`，模型为 `[{id:"codex/gpt-image-2", edit:false}]`；网关 mock 恰好收到 1 个请求，即 `GET /v1/models?kind=image`，并带 L1 自己的 bearer
+
+#### Scenario: Access 与不完整线路不发请求
+
+- **GIVEN** 一条 Cloudflare Access 线路（完整）和一条缺 key 的直连线路
+- **WHEN** 设置页请求生图能力检测
+- **THEN** 两条线路的结果分别为 `access` 和 `incomplete`；两条线路的 origin 都收到 0 个请求
+
+#### Scenario: 检测不触发其它副作用
+
+- **GIVEN** 线路 1 是生效线路，线路 2 是另一条完整直连线路
+- **WHEN** 设置页请求生图能力检测
+- **THEN** 两条线路各收到 1 个 `GET /v1/models?kind=image`，没有其它请求；生效线路仍为线路 1；没有发生目录同步，已注册的 route 不变
+
+#### Scenario: 无生图模型与失败
+
+- **GIVEN** 直连线路 A 返回只含聊天模型的列表，直连线路 B 返回 500，错误文本里反射了 B 的 key
+- **WHEN** 设置页请求生图能力检测
+- **THEN** A 为 `none`；B 为 `error`，原因中出现 `[redacted]`，不出现 B 的 key 原文
+
+### Requirement: 生图条目判定
+
+在 `GET /models?kind=image` 的响应中，一个条目 SHALL 被认定为生图模型，当且仅当它的 id 为非空字符串，且 `kind` 为 `image` 或 `modalities.output` 含 `image`。该模型的 `edit` SHALL 为真，当且仅当 `supported_endpoint_types` 含 `image-edit`，或者 `modalities.input` 含 `image`。
+
+#### Scenario: 按声明字段判定
+
+- **GIVEN** 响应含 `{id:"a",kind:"image",supported_endpoint_types:["image-generation","image-edit"]}`、`{id:"b",modalities:{input:["text","image"],output:["image"]}}`、`{id:"c",modalities:{output:["text"]}}`、`{id:"",kind:"image"}`
+- **WHEN** 解析该响应
+- **THEN** 生图模型恰为 `a`（edit 为真）和 `b`（edit 为真）
+
+### Requirement: 生图检测的并发、缓存与脱敏
+
+每条线路的检测 SHALL 带超时，SHALL 互不阻塞；同一时刻同一线路 SHALL 至多有一次检测在进行。结果 MAY 缓存，但线路的地址、接入方式或 key 变化后缓存 SHALL 失效，用户显式刷新时 SHALL 重新检测。结果与错误原因 SHALL 按「网关连接与凭据」的规则脱敏。
+
+#### Scenario: key 变化后重新检测
+
+- **GIVEN** 直连线路 L1 已检测并缓存为 `available`
+- **WHEN** 用户为 L1 保存新 key 后再次读取检测结果（未显式刷新）
+- **THEN** L1 origin 收到一次新的 `GET /v1/models?kind=image`，带新 key
+
+#### Scenario: 并发读取只检测一次
+
+- **WHEN** 设置页对同一组线路同时发出两次检测读取
+- **THEN** 每条完整直连线路的 origin 只收到 1 个请求
+
+### Requirement: 生图交接区块
+
+插件设置页 SHALL 提供「生图」区块，用来帮助用户手动配置第三方生图插件。插件 SHALL NOT 读写任何其它插件的设置或凭据，SHALL NOT 检测其它插件是否已安装，也 SHALL NOT 代理任何 `/images/*` 请求。
+
+区块 SHALL 按线路展示检测结果。对 `available` 的线路，区块 SHALL 提供「复制 Base URL」（复制该线路已保存的 API 根）、「复制 Key」（见「复制线路 Key」）和逐个模型的「复制模型 id」。区块 SHALL 说明：在生图插件里选 OpenAI 兼容，粘贴 Base URL 和 Key 即可，模型可以留空，由网关决定默认模型。对 `access` 的线路，区块 SHALL 说明第三方客户端无法直接使用这条线路，SHALL NOT 提供任何复制入口。对其它结果，区块 SHALL 只显示状态，不提供复制入口。区块 SHALL 提供刷新入口。
+
+#### Scenario: 可生图线路的复制入口
+
+- **GIVEN** 线路 L1 的结果为 `available`，线路 L2 的结果为 `access`
+- **WHEN** 用户打开设置页的「生图」区块
+- **THEN** L1 一行有「复制 Base URL」「复制 Key」以及每个模型的「复制模型 id」；L2 一行没有任何复制按钮，并显示第三方客户端不可直接使用的说明
+
+#### Scenario: 复制 Base URL 不经过 host
+
+- **WHEN** 用户点击 L1 的「复制 Base URL」
+- **THEN** 剪贴板内容等于 L1 已保存的 API 根，且这一步不产生新的插件路由请求
+
+### Requirement: 复制线路 Key
+
+插件 SHALL 提供一个只接受 POST 的路由，请求体只含 `lineId`。仅当该线路已保存、完整、接入方式为直连，且其 key 可以解析时，响应体 SHALL 为 `{key}`，带 `Cache-Control: no-store`。其它情况一律 SHALL 拒绝，错误中不得含任何凭据：请求体字段多余或缺失、线路不存在、线路不完整、Access 线路。该路由 SHALL NOT 返回 Access 凭据，SHALL NOT 记录 key，也 SHALL NOT 向网关发起任何请求。
+
+客户端 SHALL 只在用户点击「复制 Key」时调用该路由。拿到 key 后，客户端 SHALL 直接写入剪贴板，SHALL NOT 渲染到界面，SHALL NOT 存入任何状态、缓存或存储。写入剪贴板失败时，客户端 SHALL 提示失败，SHALL NOT 改为显示 key。
+
+#### Scenario: 复制直连线路的 key
+
+- **GIVEN** 完整的直连线路 `a1b2c3d4`，key 为 `mk-test-123`
+- **WHEN** 客户端以 `{lineId:"a1b2c3d4"}` 调用复制 Key 路由
+- **THEN** 响应为 200 `{key:"mk-test-123"}`，带 `Cache-Control: no-store`；插件日志与设置文件中不出现 `mk-test-123`；所有网关 origin 收到 0 个请求
+
+#### Scenario: Access 与非法请求被拒绝
+
+- **WHEN** 分别以 Access 线路的 id、未知 id、`{lineId:"a1b2c3d4", field:"accessClientSecret"}`、GET 方法调用复制 Key 路由
+- **THEN** 四次调用都被拒绝，响应中不含任何线路的 key 或 Access 值
+
+#### Scenario: 设置读取仍不回显
+
+- **GIVEN** 用户刚通过复制 Key 路由拿过 `a1b2c3d4` 的 key
+- **WHEN** 读取设置并请求生图能力检测
+- **THEN** 两个响应中都不出现 `mk-test-123`

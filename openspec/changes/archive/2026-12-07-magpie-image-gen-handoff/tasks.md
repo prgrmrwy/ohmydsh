@@ -28,4 +28,4 @@
 - [x] 5.1 更新 README（中英）的生图说明，并在 CHANGELOG 的 `Unreleased` 段登记；版本号在发版时确定（已有其它未发布条目，此处不单独升版）
 - [x] 5.2 `dsh.yaml`：更新信任面说明（key 只在点击复制时回传浏览器；新增 `?kind=image` 检测）；pin 随发版更新
 - [x] 5.3 运行包内 `npm run typecheck`、`npm test`、`npm run build`，以及仓库级 `npm test`、`npm run check:artifacts`，再用 `openspec validate --strict`
-- [ ] 5.4 在 worktree 预览中验收：真实线路显示 `codex/gpt-image-2`，复制出的 Base URL 和 Key 填进 image-gen 后能出图（需用户确认会产生一次真实生图）
+- [x] 5.4 在 worktree 预览中验收：真实线路显示 `codex/gpt-image-2`，复制出的 Base URL 和 Key 填进 image-gen 后能出图（需用户确认会产生一次真实生图）
