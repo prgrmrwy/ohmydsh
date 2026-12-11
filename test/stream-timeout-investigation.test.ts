@@ -154,7 +154,8 @@ for (const type of ['reasoning', 'message', 'function_call'] as const) {
     f.raw(completed)
     f.end()
     await f.run
-    expect(finish(f.chunks)).toMatchObject({ reason: { kind: type === 'function_call' ? 'tool-calls' : 'stop' } })
+    expect(f.chunks).toContainEqual(expect.objectContaining({ type: 'block-end', block: expect.objectContaining({ type: type === 'reasoning' ? 'reasoning' : type === 'function_call' ? 'tool-call' : 'text' }) }))
+    expect(finish(f.chunks)).toMatchObject({ reason: type === 'reasoning' ? { kind: 'error', failure: { code: 'EMPTY_RESPONSE' } } : { kind: type === 'function_call' ? 'tool-calls' : 'stop' } })
     expect(f.calls()).toBe(1)
   })
 
@@ -166,7 +167,8 @@ for (const type of ['reasoning', 'message', 'function_call'] as const) {
     f.end()
     await f.run
     expect(f.trace.some(m => m.layer === 'pi' && m.type.endsWith('_delta'))).toBe(false)
-    expect(finish(f.chunks)).toMatchObject({ reason: { kind: type === 'function_call' ? 'tool-calls' : 'stop' } })
+    expect(f.chunks).toContainEqual(expect.objectContaining({ type: 'block-end', block: expect.objectContaining({ type: type === 'reasoning' ? 'reasoning' : type === 'function_call' ? 'tool-call' : 'text' }) }))
+    expect(finish(f.chunks)).toMatchObject({ reason: type === 'reasoning' ? { kind: 'error', failure: { code: 'EMPTY_RESPONSE' } } : { kind: type === 'function_call' ? 'tool-calls' : 'stop' } })
     expect(f.calls()).toBe(1)
   })
 }

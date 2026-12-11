@@ -41,6 +41,40 @@ test('a completed response with no content is EMPTY_RESPONSE, not a silent stop'
   } finally { await r.dispose(); await g.close() }
 })
 
+// Synthetic gateway responses exercise pi-ai parsing as well as the adapter's finish mapping.
+// No original HTTP capture is available for the two responses reported in the issue.
+test.each([
+  { name: 'no blocks', delta: {}, reason: 'tool_calls', expected: 'error' },
+  { name: 'reasoning only', delta: { reasoning_content: 'Thinking' }, reason: 'tool_calls', expected: 'error' },
+  { name: 'text without promised tool', delta: { content: 'Working' }, reason: 'tool_calls', expected: 'error' },
+  { name: 'reasoning only', delta: { reasoning_content: 'Thinking' }, reason: 'stop', expected: 'error' },
+  { name: 'whitespace only', delta: { content: ' \n\t' }, reason: 'stop', expected: 'error' },
+  { name: 'reasoning and whitespace', delta: { reasoning_content: 'Thinking', content: '  ' }, reason: 'stop', expected: 'error' },
+  { name: 'reasoning and answer', delta: { reasoning_content: 'Thinking', content: ' Done ' }, reason: 'stop', expected: 'stop' },
+  { name: 'tool call', delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] }, reason: 'tool_calls', expected: 'tool-calls' },
+  { name: 'tool call with stop', delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] }, reason: 'stop', expected: 'stop' },
+  { name: 'reasoning at output limit', delta: { reasoning_content: 'Thinking' }, reason: 'length', expected: 'max-tokens' },
+])('$name with $reason finishes as $expected', async ({ delta, reason, expected }) => {
+  const g = await createGateway(); const store = new SettingsStore(); store.value.lines = [line(g.baseUrl)]
+  const r = new MagpieRuntime(credentialsMock('placeholder').service, store); g.handlers.set('GET /v1/models', json(models)); await r.start()
+  try {
+    g.handlers.set('POST /v1/chat/completions', sse([
+      { id: 'synthetic', choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] },
+      { id: 'synthetic', choices: [{ index: 0, delta: {}, finish_reason: reason }] },
+      { id: 'synthetic', choices: [], usage: { prompt_tokens: 10, completion_tokens: 3 } }, '[DONE]',
+    ]))
+    const chunks = []; for await (const c of new MagpieAdapter(r).stream({ provider: 'dsh-magpie-connector', model: 'deepseek/deepseek-flash', messages: [] })) chunks.push(c)
+    expect(chunks.filter(c => c.type === 'finish')).toHaveLength(1)
+    expect(chunks.at(-2)).toMatchObject({ type: 'usage', usage: { inputTokens: 10, outputTokens: 3 } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: expected } })
+    if (expected === 'error') {
+      expect(chunks.at(-1)).toMatchObject({ reason: { failure: { code: 'EMPTY_RESPONSE', message: 'MAGPIE_EMPTY_RESPONSE' } } })
+      expect(chunks.at(-1)).not.toHaveProperty('replayState')
+    }
+    expect(g.requests.filter(request => request.path === '/v1/chat/completions')).toHaveLength(1)
+  } finally { await r.dispose(); await g.close() }
+})
+
 test.each([
   ['terminated', 'TRANSPORT'], ['fetch failed', 'TRANSPORT'], ['connect ECONNREFUSED 10.0.0.1:3425', 'TRANSPORT'],
   ['upstream overloaded', 'SERVER'], ['Request timed out', 'TIMEOUT'], ['MAGPIE_STREAM_TRUNCATED', 'TRANSPORT'],
