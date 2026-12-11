@@ -211,8 +211,11 @@ export class MagpieAdapter extends LlmAdapter {
         else if(event.type==='toolcall_end')yield{type:'block-end',index:event.contentIndex,block:{type:'tool-call',id:event.toolCall.id as never,name:event.toolCall.name,arguments:args.get(event.contentIndex)??JSON.stringify(event.toolCall.arguments)}}
         else if(event.type==='done'){
           yield{type:'usage',usage:mapUsage(event.message.usage)}
-          // A clean stop with nothing in it would silently end the turn; report it so DSH can retry.
-          if(event.reason==='stop'&&event.message.content.length===0){yield{type:'finish',reason:{kind:'error',failure:{code:EMPTY_RESPONSE_CODE,message:'MAGPIE_EMPTY_RESPONSE'}}};return}
+          // A stop needs an answer or a tool; a tool-use finish must actually carry a tool call.
+          // Otherwise the turn ends silently instead of reaching DSH's EMPTY_RESPONSE retry policy.
+          const hasToolCall=event.message.content.some(block=>block.type==='toolCall')
+          const hasAnswer=hasToolCall||event.message.content.some(block=>block.type==='text'&&block.text.trim().length>0)
+          if((event.reason==='stop'&&!hasAnswer)||(event.reason==='toolUse'&&!hasToolCall)){yield{type:'finish',reason:{kind:'error',failure:{code:EMPTY_RESPONSE_CODE,message:'MAGPIE_EMPTY_RESPONSE'}}};return}
           yield{type:'finish',reason:{kind:event.reason==='length'?'max-tokens':event.reason==='toolUse'?'tool-calls':'stop'},replayState:replayState(event.message,entry.info.id,args)};return
         }else if(event.type==='error'){
           yield{type:'usage',usage:mapUsage(event.error.usage)}
