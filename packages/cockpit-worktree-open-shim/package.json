@@ -69,10 +69,10 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@types/node": "^24.19.2",
-    "tsdown": "^0.23.7",
+    "@types/node": "^24.19.4",
+    "tsdown": "^0.23.8",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   },
   "ohmydsh": {
     "docTier": "C"
