@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.7 — 2026-12-11
 
 - **修复空工具调用或仅推理回复导致轮次静默结束（prgrmrwy/dsh-magpie-connector#19）。** 上游以 `toolUse` 结束却没有工具调用，或以 `stop` 结束却只有推理/空白文本时，现在返回 `EMPTY_RESPONSE`，交给 DSH 既有重试策略处理；正常文本、工具调用和输出上限的结束语义不变。
 
