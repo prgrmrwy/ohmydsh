@@ -26,9 +26,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 ## 旧版补测与证据边界
 
-保留 `e067de2a` 在旧宿主的隔离候选，按用户决定暂不上线。新浏览器重新打开合成会话，标题旁只有一个复制按钮，实际读回的剪贴板与完整 ID 相等。提供方图标、宽度、侧栏、Pet 挂载标记存在。依次切换 Magpie、订阅、侧边卡片、出口守卫、系统时钟、自动模型路由、驾驶舱、记忆、模型，内容变化且未显示加载错误。临时回环 HTTP 与 WebSocket 服务返回固定标记。代理、服务发现、Service Worker、Pet status 与 Memex eval/status 三组请求分别为匿名 401、已认证错误 Origin 403、同源 200。第四组单独保留认证和正确 Origin，仅省略 Sec-Fetch-Site。代理、服务发现与 Service Worker 返回 403，Pet 与 Memex 返回 200。WS 前两组拒绝，第三组成功收到标记。
+保留 `e067de2a` 在旧宿主的隔离候选，按用户决定暂不上线。新浏览器重新打开合成会话，标题旁只有一个复制按钮，实际读回的剪贴板与完整 ID 相等。提供方图标、宽度、侧栏、Pet 挂载标记存在。依次切换 Magpie、订阅、侧边卡片、出口守卫、系统时钟、自动模型路由、驾驶舱、记忆、模型，内容变化且未显示加载错误。临时回环 HTTP 与 WebSocket 服务返回固定标记。代理、服务发现、Service Worker、Pet status 与 Memex eval/status 三组请求分别为匿名 401、已认证错误 Origin 403、同源 200。第四组单独保留认证和正确 Origin，仅省略 Sec-Fetch-Site。代理、服务发现与 Service Worker 返回 403，Pet 与 Memex 返回 200。WS 前两组拒绝，第三组成功收到标记。另在 Chromium 临时页面直接插入带 data-dshls 的同源 iframe。未激活 Service Worker 时代理响应为 200 但未显示正文。按插件作用域 `/dsh-local-service/` 注册并等待激活后再嵌入，实际从 iframe 的 body 读到回环服务标记。
 
-对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。尚缺跨重启执行、真实双路缓存计数等，1.4 保持打开。
+对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。下列补测覆盖共用端口与缓存，尚未贯通两个群入口和访问模式变更，1.4 保持打开。
+
+- 以 locus-child-preset-runtime 的旧版插件组合、Pet 子会话适配器和记录请求的假模型启动独立 Node 进程，建父子并完成首轮后退出。第二个进程复用相同临时 JSONL 目录，resume 原父，向原子会话排入用户消息，阻塞模型流再追加追问。放行前只认领一条，放行后第 2、3 轮的两条 user 认领 ID 分别匹配回执，恢复的 locus-child 请求带首轮内容，无父级结算通知。这里直接调用共用投递端口，未接外部群聊。
+- 用旧版官方 SQLite 内存库、持久投影缓存与 zstd JSONL 写一条手动标题事件，移除 live session。提取 Pet 的 peek 函数交给编译后的 createLocusSessionDescriber，对照 inspect 和完整日志 decodeStoredLog 调用数。原缓存、仅将缓存 formatVersion 减一模拟前代，均取到标题且两项计数均为 0。只改变缓存 createdAt 使生命周期失配，两项各为 1，正文恢复相同标题。计数不含头部解压。
 
 ## 裸 0.3.0-rc.1 与单插件探针
 
@@ -39,6 +42,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 冷恢复回执没有当前释放句柄。不能用中断或旧句柄代替退出证明。访问模式变更时，若冷恢复实例仍驻留且无法证明可安全单独释放，返回 LOCUS_BUSY，保留绑定与修订号。具备已核实的当次句柄时按设计单独释放。无论主动还是自然退出，均须阻止并发唤醒并在 CAS 前重新确认目标已退出。主动释放要求、并发再唤醒与撤权路径尚未在 Pet 内验证，2.2 未通过。
 
 在独立 Cordis Context 加载官方 `dsh-tool-subagent/model-selection-settings`，确认没有 current 方法。allowedRoutes 禁用返回 undefined，启用单项返回独立副本，启用空列表及重复项均抛 INVALID_MODEL_SELECTION_SETTINGS。AUTO 插件接线与重试撤权仍待验证。
+
+官方 tool-fs 默认注册 read、write、edit 和 apply_patch，显式 applyPatch 为 false 后只移除最后一项。NativeToolRegistry 的 getAll 和 PtcToolRegistry 的 bindings 在两个配置下分别一致，PTC 根的 getAll 始终只有 run_code。这里验证未分作用域的注册表，未覆盖 Pet 预设与实际嵌套执行。
 
 ## 复跑步骤与未覆盖场景
 
