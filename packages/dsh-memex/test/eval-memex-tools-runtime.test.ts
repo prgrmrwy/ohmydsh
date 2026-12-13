@@ -5,7 +5,9 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -114,12 +116,13 @@ async function harness(script: StreamChunk[][], reply: KernelRunner = async () =
   const ctx = new Context(); contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionData)
   await ctx.plugin(SystemPrompt, { persona: '' })
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(Presentation, { mode: 'native' }) // 0.2.2 loads no tool executor by default
+  await ctx.plugin(Presentation, { mode: 'native' })
   await ctx.plugin(SessionProjection)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, { agents: null })
   const lifecycle = registerMemexLifecycle(ctx, service)
   const runner = vi.fn<KernelRunner>(async (args, options) => {
     expect([own.home, join(home, 'libraries', 'eval-other')]).toContain(options.home)

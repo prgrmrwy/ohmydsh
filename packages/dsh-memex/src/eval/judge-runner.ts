@@ -36,12 +36,10 @@ export async function runHostJudge(ctx: Context, parent: Agent, protocol: Bounda
       // child tool-less even if the parent's generation ever changed.
       const run = await subagents.startActivation({
         provider: 'spawn', label: 'memex-eval-judge', signal: childSignal, delivery: 'caller',
-        request: {
-          parent, prompt: [{ type: 'text', text: protocol.prompt }], agentPreset: JUDGE_PRESET,
-          agentOptions: { provider: protocol.provider, model: protocol.model, maxTokens: 2048,
-            ...(protocol.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(protocol.effort) }) },
-          outputSchema: protocol.schema as ObjectJsonSchema, maxDepth: 1,
-        },
+        parent, prompt: [{ type: 'text', text: protocol.prompt }], agentPreset: JUDGE_PRESET,
+        agentOptions: { provider: protocol.provider, model: protocol.model, maxTokens: 2048,
+          ...(protocol.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(protocol.effort) }) },
+        outputSchema: protocol.schema as ObjectJsonSchema, maxDepth: 1,
       })
       return {
         result: run.result.then(result => {

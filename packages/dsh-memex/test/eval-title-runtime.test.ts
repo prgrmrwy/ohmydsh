@@ -3,7 +3,9 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
 import SessionTitle from '@deepseek-ai/dsh-session-title'
 import * as TitleProvider from '@deepseek-ai/dsh-session-title-first-prompt-llm'
@@ -25,11 +27,11 @@ class Adapter extends LlmAdapter {
 it('EVAL-017: 六条件无标题辅助调用', async () => {
   const ctx = new Context()
   try {
-    await ctx.plugin(LlmRuntime); await ctx.plugin(SessionStore); await ctx.plugin(SystemPrompt, { persona: '' })
+    await ctx.plugin(LlmRuntime); await ctx.plugin(SessionStore); await ctx.plugin(SessionData); await ctx.plugin(SystemPrompt, { persona: '' })
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(Presentation, { mode: 'native' }) // 0.2.2 loads no tool executor by default
+    await ctx.plugin(Presentation, { mode: 'native' })
     await ctx.plugin(SessionProjection); await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, { agents: null })
     await ctx.plugin(SessionTitle, { fallbackMaxWords: 8, fallbackMaxBytes: 80, maxTitleBytes: 200 })
     const provider = ctx.plugin(TitleProvider, { provider: 'mock', model: 'title', targetWords: 4, targetCjkCharacters: 8, maxInputBytes: 4000, maxOutputTokens: 100, timeoutMs: 1000 }); await provider
     const adapter = new Adapter(); ctx.llm.registerAdapter(['mock'], adapter)

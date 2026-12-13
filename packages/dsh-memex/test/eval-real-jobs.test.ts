@@ -4,7 +4,9 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -24,12 +26,13 @@ it('cancels a real owned job, awaits producer release, and leaves unowned work a
   try {
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionData)
     await ctx.plugin(SystemPrompt, { persona: '' })
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(Presentation, { mode: 'native' }) // 0.2.2 loads no tool executor by default
+    await ctx.plugin(Presentation, { mode: 'native' })
     await ctx.plugin(SessionProjection)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, { agents: null })
     await ctx.plugin(LocalJobRegistry, {})
     const controller = ctx.jobs.attachController('eval-test')
     const tracking = startHostEvalTracking(ctx, ledger, 'host-1', 1000)

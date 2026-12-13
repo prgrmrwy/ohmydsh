@@ -56,7 +56,7 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
   let finishUnowned: (() => void) | undefined
   let detachController: (() => void) | undefined
   try {
-    for (const name of ['@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-agent-loop', '@deepseek-ai/dsh-subagent', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-experimental-agent-team']) {
+    for (const name of ['@deepseek-ai/dsh-api-session-controller', '@deepseek-ai/dsh-agent-loop', '@deepseek-ai/dsh-subagent', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-agent-team']) {
       const manifest = JSON.parse(readFileSync(graph.resolve(`${name}/package.json`), 'utf8'))
       if (process.env.MEMEX_TEST_HOST_PACKAGE === undefined) {
         expect(manifest.version).toBe(expectedDshVersion())
@@ -67,10 +67,12 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
     }
     await install(llm); await install(storage); await install(sqlite, { path: ':memory:' }); await install(domain, { backend: 'sqlite' })
     await install(persistence, { root: join(dshHome, 'sessions'), compression: 'zstd' })
-    await install(sessions); await install(projections); await install(prompt, { persona: '' }); await install(tools)
+    await install(await load('@deepseek-ai/dsh-session-store'))
+    await install(await load('@deepseek-ai/dsh-session-data-persisted'))
+    await install(projections); await install(prompt, { persona: '' }); await install(tools)
     // 0.2.1: dsh-subagent injects workingDirectory (fs + sessionProjections + systemPrompt); the Session controller injects remoteAccess.
     await install(fs, { cwd: home }); await install(workingDirectory, { defaultDirectory: home }); await install(remoteAccess)
-    await install(agents); await install(loop, { agents: [] }); await install(subagents); await install(spawn, { providerName: 'spawn' })
+    await install(agents); await install(loop, { agents: null }); await install(subagents); await install(spawn, { providerName: 'spawn' })
     await install(jobs, {}); detachController = ctx.jobs.attachController('offline-selftest-producer')
     await install(workspace); await install(query); await install(typert)
     await install(loader)
@@ -107,8 +109,8 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
     await titleFiber
     // Match the live Host's optional Team listeners. Loading this composition
     // creates no teammates; it exercises one-shot child tool/prompt isolation.
-    await install(await load('@deepseek-ai/dsh-experimental-agent-team'))
-    await install(await load('@deepseek-ai/dsh-experimental-tool-agent-team'))
+    await install(await load('@deepseek-ai/dsh-agent-team'), { defaultEnabled: true })
+    await install(await load('@deepseek-ai/dsh-tool-agent-team'))
     // Global Host instructions must not enter a fixed judge's system prompt.
     ctx.systemPrompt.section({ name: 'offline-host-global', order: 50, text: 'GLOBAL HOST: MCP, GUI and model identity instructions' })
     ctx.systemPrompt.context({ name: 'offline-host-runtime', order: 50, text: 'GLOBAL HOST sandbox policy' })
@@ -116,7 +118,7 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
     // 0.2.2 SessionController injects typertGateway only to replay pending remote events
     // (dsh-api-session-controller lib/index.js:2363); this offline Host has no remote peers.
     ctx.provide('typertGateway', { getPendingRemoteEvents: () => [] } as never)
-    await install(controller, { nativeOpen: false })
+    await install(controller, { nativeOpen: null })
     expect(ctx.sessionController).toBeInstanceOf(controller.SessionController)
     const modes = new Map<string, string>(), routingCalls: [string, any][] = []
     // Narrow conservative service fixture: proves MANUAL acknowledgement and
@@ -147,9 +149,10 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
         // window is closed upstream; assert that, so a regression to the old order fails here.
         expect(agent.session.snapshotEvents().some(event => event.type === 'subagent/descriptor')).toBe(true)
         // Judge isolation must still hold independently of Team classification.
-        expect(agent.ctx.tools.schemas(agent).map((tool: { name: string }) => tool.name)).toContain('structured_output')
+        expect(agent.ctx.tools.getAll(agent).map((tool: { name: string }) => tool.name)).toContain('structured_output')
       } else if (!agent.session.header.parentSession) {
-        expect(ctx.agentTeams.tryMembership(agent)?.role).toBe('lead')
+        expect(ctx.subagents.rootOf(agent)).toBe(agent)
+        expect(ctx.agentTeams.isEnabled(agent)).toBe(true)
       }
       return undefined
     })

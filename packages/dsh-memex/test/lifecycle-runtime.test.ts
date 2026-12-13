@@ -5,7 +5,9 @@ import AgentRegistry, { emitAgentEvent, type Agent, type AgentHandle } from '@de
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -73,12 +75,13 @@ async function harness(
   const ctx = new Context(); contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionData)
   await ctx.plugin(SystemPrompt, { persona: '' })
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(Presentation, { mode: 'native' }) // 0.2.2 loads no tool executor by default
+  await ctx.plugin(Presentation, { mode: 'native' })
   await ctx.plugin(SessionProjection)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, { agents: null })
   const lifecycle = registerMemexLifecycle(ctx, service)
   const written: string[][] = []
   // With real tools the model's recall/retro calls run through the real tool
