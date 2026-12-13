@@ -48,6 +48,10 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 官方 tool-fs 默认注册 read、write、edit 和 apply_patch，显式 applyPatch 为 false 后只移除最后一项。NativeToolRegistry 的 getAll 和 PtcToolRegistry 的 bindings 在两个配置下分别一致，PTC 根的 getAll 始终只有 run_code。这里验证未分作用域的注册表，未覆盖 Pet 预设与实际嵌套执行。
 
+## 图像生成设置对照
+
+保留 dsh-image-gen 0.12.6。旧预览与单独安装该插件的 0.3 空白 Web profile（独立 HOME 和 DSH_HOME，忽略安装脚本，未装 btw）都从侧栏「插件 → 已安装插件 → 查看 dsh-image-gen」进入详情。这里与 manifest 说明的「设置 › 插件」有差异。两端首次打开和重载后各有一处图像生成设置，版本来源一致，设置行内均有 16 个 input 或 select，含 OpenAI 兼容入口。0.3 上客户端打印 canvas bundle，启用状态为真，展开兼容渠道后控件增至 25 个，默认提供方未切换。将隔离配置中保存到工作区的勾选取消并重载，再恢复并重载，分别读回 false、true。未填密钥，未触发出图或连接测试。旧设置依赖名的静态差异未复现为页面故障，无需据此禁用或报障。完整组合仍须回归。
+
 ## 复跑步骤与未覆盖场景
 
 旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
