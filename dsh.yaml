@@ -433,15 +433,15 @@ customizations:
     enabled: true
     brief: 为 ponytail 包挂专属 skill-filesystem provider(不含默认根)
     note: '组合补丁(patches/ponytail-skills.yml):插入 @deepseek-ai/dsh-skill-filesystem 行,providerName ponytail-plugin,includeDefaultRoots:false,skills 目录由 profile baseUrl 经包主入口解析(包的 exports 未导出 package.json,不能照搬 archify 写法)。升级复核:确认包主入口仍位于 .opencode/plugins/ 下两级(目录结构变化需同步改路径)。移除:enabled:false → dsh build。'
-  # 第三方 /btw 旁问(BACKLOG B049)。PR #16(复用主会话 cache)已于 2026-10-24 合入上游并随 1.0.6 发布,fork tarball 已回收为 npm 精确版本。
   - id: michengai-btw
     type: package
     source: remote
-    spec: '@michengai/dsh-btw@1.3.2'
-    version: 1.3.2
+    spec: '@michengai/dsh-btw@1.4.7'
+    version: 1.4.7
+    integrity: sha512-3bwi6V85FPjPk+Owxe71z6DeWH4gqJvuec61sorNr3uUoInp2zqQIHN3fE8/88NWJWxj8fjAEWSLadU9e6YqQg==
     enabled: true
-    brief: /btw 旁问(只依据当前上下文回答、默认不执行工具、答案默认不写回主会话)
-    note: '第三方 https://github.com/MichengAI/dsh-btw(Apache-2.0),engines.dsh 与 peer 均为 >=0.2.0-rc.1 <0.3.0-0。审查(2026-11-05 读 1.3.2 lib/index.js,对比 1.0.4 PR #16 构建):注册 /btw 与隐藏内部命令,经上游 fork provider 起一次性子代理,全局 tools.guard 闸门;无出站、不读凭据、不写盘。相对 PR 构建新增两点信任面:1.1.0 起旁问可调 send_message 但仅限发给自己的父会话(用户明确要求时回传);1.3.0 起插件页可配置工具白名单与提示词,留空即默认只允许纯文字回答,本仓不配置。PR #16 的 cache 复用已在上游(1.0.6),B049 实测结论沿用;Automation 内置后的工具集一致性在 0.2.1 候选中复验。升级复核:复读 lib/index.js 闸门与白名单默认值。移除:enabled:false → dsh build → 重启。 pin 校验 sha512-gTZ3JVtp7BAXfVPiDyqrMVsTtHYy7V00liQ403Oi8nnVrAK2qg5Vuwu6TLs+U48OSF5FuOgR3Azxd5BKs5nDNw=='
+    brief: /btw 上下文旁问与划选引用，答案默认留在独立气泡
+    note: '第三方 https://github.com/MichengAI/dsh-btw (Apache-2.0)。DSH >=0.2.2-rc.1 <0.4.0-0。宿主子代理读取主会话上下文及进行中的工具内容并调用模型。默认只允许向直接父会话 send_message，仅在明确要求时回传由提示词约束。插件设置可开放其他工具和替换提示。断线后任务可继续，通过同源 GET 或内部命令按会话与任务 ID 取回内存结果，约 5 分钟惰性清理。未见插件直连第三方、直接读取凭据或自行写盘。升级复核工具守卫、上下文、结果查询鉴权及缓存。移除改 enabled:false，执行 dsh build 后重启。'
 
   - id: dsh-magpie-connector
     type: package

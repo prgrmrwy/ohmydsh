@@ -177,7 +177,7 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 - [better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) — Turns the sidebar into a service-backed workbench with tabs.
 - [dsh-opencode-session-header](https://github.com/beihzb/dsh-opencode-session-header) — Sends the session header that OpenCode Go requires, fixing missing-session errors.
 - [dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) — Generate and edit images in a conversation and browse the gallery.
-- [michengai-btw](https://github.com/MichengAI/dsh-btw) — Adds `/btw` for one-off side questions answered from the current context; by default it runs no tools and does not write back to the main conversation.
+- [michengai-btw](https://github.com/MichengAI/dsh-btw) — Ask `/btw` a side question about the current conversation or selected text. Answers stay in a separate bubble by default. The only tool allowed by default sends a reply to the parent session.
 - [dsh-magpie-connect](https://github.com/bitxeno/dsh-magpie-connect) — Brings the models of a Magpie AI gateway into the model picker, alongside the direct providers.
 
 
