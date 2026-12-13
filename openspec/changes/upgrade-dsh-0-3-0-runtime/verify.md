@@ -28,7 +28,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 保留 `e067de2a` 在旧宿主的隔离候选，按用户决定暂不上线。新浏览器重新打开合成会话，标题旁只有一个复制按钮，实际读回的剪贴板与完整 ID 相等。提供方图标、宽度、侧栏、Pet 挂载标记存在。依次切换 Magpie、订阅、侧边卡片、出口守卫、系统时钟、自动模型路由、驾驶舱、记忆、模型，内容变化且未显示加载错误。临时回环 HTTP 与 WebSocket 服务返回固定标记。代理、服务发现、Service Worker、Pet status 与 Memex eval/status 三组请求分别为匿名 401、已认证错误 Origin 403、同源 200。第四组单独保留认证和正确 Origin，仅省略 Sec-Fetch-Site。代理、服务发现与 Service Worker 返回 403，Pet 与 Memex 返回 200。WS 前两组拒绝，第三组成功收到标记。另在 Chromium 临时页面直接插入带 data-dshls 的同源 iframe。未激活 Service Worker 时代理响应为 200 但未显示正文。按插件作用域 `/dsh-local-service/` 注册并等待激活后再嵌入，实际从 iframe 的 body 读到回环服务标记。
 
-对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。下列补测覆盖共用端口与缓存，尚未贯通两个群入口和访问模式变更，1.4 保持打开。
+对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。下列补测覆盖共用端口、访问模式与缓存。两个群入口的忙时验证和 1.4 适用范围见后文。
 
 - 以 locus-child-preset-runtime 的旧版插件组合、Pet 子会话适配器和记录请求的假模型启动独立 Node 进程，建父子并完成首轮后退出。第二个进程复用相同临时 JSONL 目录，resume 原父，向原子会话排入用户消息，阻塞模型流再追加追问。放行前只认领一条，放行后第 2、3 轮的两条 user 认领 ID 分别匹配回执，恢复的 locus-child 请求带首轮内容，无父级结算通知。这里直接调用共用投递端口，未接外部群聊。
 - 旧版访问模式补测沿用上述组合，两个入口各用一个适配器。接入 Pet 的访问变更函数和实际存活、轮次、收件箱检查，用 locus-access-mode 的 FakeRepository 模拟历史写权限行，运行中的工具仍限定为 safe。默认开关拒绝授予完全访问（INVALID_REQUEST），保留该开关测试降为只读。在首进程和从独立首轮日志重启的进程中分别冷唤醒 A，阻塞 A 和兄弟 B，再给 A 排入追问。A 忙且有待处理输入时返回 LOCUS_BUSY，修订号仍为 3，未调用 CAS。让 A 处理完并自然退出后再降级，进入 CAS 时 A 已不存在，B 仍为原对象。只写一次，A 修订号变为 4，B 的行未变。没有覆盖活跃实例的主动释放或真实数据库竞争。
@@ -79,9 +79,20 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
 - Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
 
+## 旧版准入、技能和离线副本
+
+- Memex 用 `npm -w packages/dsh-memex test -- test/{eval-memex-tools-runtime,eval-judge-runtime,acceptance}.test.ts`，47/47。脚本模型验证 AgentLoop 的记忆调用和裁判首请求，另用真实 0.4.1 内核读取临时库并拒绝未绑定范围。使用 npm --prefix 会改变子进程 npm root -g，导致内核定位失败。独立临时 HOME 和 DSH_HOME 挂载旧版 skill、commands 并调用编译后的 dsh-openspec.apply（关闭更新检查，开启全部工作流），列出七项，propose、apply-change、archive-change 各一份且可读。只扫描文件目录找不到动态技能。
+- AUTO 的 bundled-skill、selection、host、policy-host 四套集成 114/114。Collab 用完整包脚本通过 Vitest 187 项及 Node 制品测试 2 项，不能将 Vitest 的文件参数传给末尾 node --test。另在旧版父子探针里用 buildForkSeed 和 agents.create 从父的一条事件创建普通分叉。提取 SessionAccess，使用实际 AgentRegistry、空归档列表和无托管声明的环境，普通分叉以 dsh-session 通过，受托子会话不可作为普通调用者，销毁分叉后原 guard 返回 false。
+- 两版装载官方文件工具与 PTC，为 read_image、glob、grep、web_search 提供占位定义。两个独立 scope 中仅 A 应用 LOCUS_SAFE_TOOL_FILTER。旧版查嵌套执行器使用的 tools.executable，目标查 registry.bindings。A 保留 read，排除 edit、write 和目标新增的 apply_patch，B 保留各版所有上述文件工具。只核验解析，未运行 run_code 程序，也未证明同层注册可被过滤。
+- 将 locus-official-queue-turn 在临时目录参数化，分别对 createOrOpenDefaultQa 和 ensureGroup 创建的两个入口运行。每次断言两群入口不同、主会话相同，再取对应持久行接入原夹具。从授权后的 handleAdmission 投递 B，A 尚未结束时 B 已入队且尚未认领。两例均在第 2 轮以 user 认领 B，消息 ID 回查到原投递，父级回复仍在第 1 轮。使用模拟群服务及固定的当前行解析，未走外部授权或发送消息。重启沿用上文共用端口测试。
+- 旧版合成父子首轮后停进程，复制日志目录及 manifest 到备份，再恢复到独立目录。两份 zstd、两份锁文件和清单逐文件 SHA-256 相同。旧版进程只从恢复目录打开日志，保留首轮内容，第 2、3 轮 user 消息 ID 匹配，退出后原目录与备份仍逐字节相同。没有用清单重建运行体。升级写入、可选会话 SQLite 和 Pet 库恢复留给 4.3。
+
 ## 复跑步骤与未覆盖场景
 
-旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
+任务 1.4 的旧版适用项已按上文分层复跑。仅旁问 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
+
+- AUTO 的 policy-host.integration 中首个子请求到达模拟适配器，降低推理上限或使模型目录不可用后，同一步的重试都被拒绝。Memex 的 eval-judge-runtime 中正常首请求调用一次适配器，额外完整章节、错误身份均在调用前拒绝。judge-gate 对出现的时钟、上下文和目录做校验，未要求每段都出现。目标侧请求时序与身份仍待 2.2 验证。
+- locus-access-mode 用模拟 drain 验证仅收到 A，B 的存活、驻留与记录保持不变。实际旧宿主验证了忙时拒绝和自然退出后降级。目标侧主动释放仍属 2.2，两个 preset、绑定会话的工具执行及 PTC 嵌套调用属 3.8。旧版 PTC 对照止于解析。旧版恢复验证使用 JSONL，未启用可选会话 SQLite。升级写入及数据库分别恢复属 4.3。
 
 使用隔离 home、临时仓库、合成会话和测试凭据。每波记实际启动包和版本、客户端加载来源、操作结果和旧版差异，首次异常停止增加插件。
 
