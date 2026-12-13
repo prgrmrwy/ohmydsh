@@ -1,6 +1,6 @@
 {
   "name": "dsh-host-browsing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "When DSH drives a remote machine, open that machine's own localhost services right in the sidebar, with no per-port SSH tunnels.",
   "license": "MIT",
   "author": "prgrmrwy",
@@ -69,16 +69,16 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=22.19",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-client-connection": ">=0.2.2-rc.1 <0.3.0-0 || ^0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.1 <0.3.0-0 || ^0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1 <0.3.0-0 || ^0.2.2-rc.1",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-locale": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1",
     "dsh-better-sidebar": ">=0.16.0",
-    "react": "^18.2.0"
+    "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
     "dsh-better-sidebar": {
@@ -86,17 +86,17 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-client-connection": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-locale": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-frontend-static": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-webserver": "^0.2.2-rc.1",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-client-connection": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-locale": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-frontend-static": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "^0.3.0-rc.1",
     "@types/node": "^24.19.2",
-    "@types/react": "~18.3.1",
+    "@types/react": "^19.3.0",
     "@types/ws": "^8.18.1",
     "jsdom": "^26.1.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsdown": "^0.23.7",
     "typescript": "^5.9.3",
     "vitest": "^5.1.0",

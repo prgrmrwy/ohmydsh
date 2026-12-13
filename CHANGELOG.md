@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — 2026-12-13
+
+- 运行体兼容范围改为 `>=0.3.0-rc.1 <0.4.0-0`。使用 DSH 0.2 的用户请保留上一版本。
+
 ## 0.1.0 — 2026-11-24
 
 First release. Requires DSH `>=0.2.2-rc.1 <0.3.0-0`, the `dsh-better-sidebar` plugin (`>=0.16.0`) and a Chromium-family browser.
