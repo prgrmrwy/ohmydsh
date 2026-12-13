@@ -2,7 +2,7 @@
 # 修改后运行 `dsh build`(或 `node scripts/sync.mjs`)物化到 ~/.dsh。
 # 约定:禁用(enabled: false)≠删除;手改一律回写本仓库。
 
-dshVersion: 0.2.2-rc.1     # 启动脚本 bin/dsh 运行时读取,单一版本来源
+dshVersion: 0.3.0-rc.1     # 启动脚本 bin/dsh 运行时读取,单一版本来源
 # 0.2.2 行为变化(change upgrade-dsh-0-2-2-runtime):Web Fetch 不再拒绝非公网地址,可访问代理、内网与本机,
 # 信任面扩大;2026-11-06 由用户接受,不另加限制。文件先读后改/外部修改防护由 fs-observation-policy 条目显式恢复。
 
@@ -28,9 +28,9 @@ thirdPartyResources:
     version: 2.0.1
     integrity: sha512-G5P8ossz5R7lDuUWAO1v5aVG93qVjk3D85+tF2gkPGVhnVgdfEZ+pqllsAo+IEMsKa7/KE52ohbAhb9m+r0XtQ==
     provider:
-      spec: '@deepseek-ai/dsh-skill-filesystem@0.2.2-rc.1'
-      version: 0.2.2-rc.1
-      integrity: sha512-L9iizLHhKbjx5ipHuCzhzgvLaUFyGPK9zv9yildV62BZADSBTdxcX4JO0hopJigHZtsdJp1qAw34e4R0hQrdoA==
+      spec: '@deepseek-ai/dsh-skill-filesystem@0.3.0-rc.1'
+      version: 0.3.0-rc.1
+      integrity: sha512-v4Yl3Bdu+aJqFr7NHjMMWrkd3yy154KMxInq5m7ZQbf9NvKogz8yg1zMotqd+Hbh1BjDyjZ3qFNYpB+6IQoaRA==
     providerName: spec-superflow-upstream
     skills: [bug-investigator, build-executor, code-reviewer, contract-builder, need-explorer, release-archivist, spec-merger, spec-writer, workflow-start]
   - id: jev
@@ -40,9 +40,9 @@ thirdPartyResources:
     version: 0.14.5
     integrity: sha512-Imqfmx3wfA64MRqjOs6ZJYJYJz/v6qMxS+RPggDQYyjpbbe9LWvpYd/zamZ2RDv6m2p6qJdQeCS10DvkH4A+WA==
     bridge:
-      spec: '@deepseek-ai/dsh-mcp-client@0.2.2-rc.1'
-      version: 0.2.2-rc.1
-      integrity: sha512-hPyBjoKNDMdTyM7PYNkcacMwJ7hpb/QMoIv3tnCgymvVghqdh/0SzHVd3koev8SIg79SKfPR4DPgGuar3zDzKA==
+      spec: '@deepseek-ai/dsh-mcp-client@0.3.0-rc.1'
+      version: 0.3.0-rc.1
+      integrity: sha512-5SGIDrelibji50cwJjkJZdxIqP0rKIdLcTkZx4kTtxkvkz7J3uX2DTSbwt/mW3B4Wnu5buWV/ij7T+UQW1xhrw==
     serverName: jev
     jevProvider: openrouter          # 闭集 typesafe|openrouter;TypeSafe 直连对本机出口返回 451(change configurable-jev-provider)
     credentialEnv: OPENROUTER_API_KEY  # 必须与 jevProvider 的固定映射一致;回滚:改回 typesafe / TYPESAFE_API_KEY
@@ -87,7 +87,7 @@ customizations:
   - id: worktree-session
     type: package
     source: local
-    version: 0.1.2
+    version: 0.2.0
     enabled: true
     brief: Worktree Session 首发隔离(task branch/lean deps/独立 build home)
     note: '自研,spec source-workspace-worktree-session。首次普通发送时创建唯一 ws/* 分支与 .worktrees/* checkout,不切换主 checkout;npm/pnpm 默认 lean 依赖,变更依赖前须先 promote;.env.local 仅同步 Git 忽略的文件并写入隔离 DSH_HOME。首条消息中的官方 @ 引用随草稿一次提交,文件/目录引用由绑定上下文映射到 worktree,不读取主 checkout。已绑定会话的文件/搜索/Bash 限制在 worktree 内;ws 的显式 path 须用户一次性授权;clean 拒绝 dirty/未合入/活跃项,不删远端分支。概念参考 LaoYueHanNi/dsh-git-worktree(MIT,见 packages/worktree-session/NOTICE)。升级复核:每次 DSH 升级重做工具契约与生命周期接缝的回归审计。移除:enabled:false → dsh build。'
@@ -95,7 +95,7 @@ customizations:
   - id: dsh-collab
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 已有独立会话经邀请共享协作台账与下一回合通知
     note: '自研，spec dsh-collab。内联collab-kernel源码；默认admission:invite邀请即授权（完整session ID，不限邀请与累计唤醒，靠话题上限/拒绝/denySessionIds），allowlist兼容首版；改deny/准入须build+restart。memberTrust默认true：邀请后代为join、唤醒说明为原有权限内直接承接request的常设授权，false恢复手动join。notify唤醒（缺省兼容needsReply），needsReply需回复；邀请/request终态也唤醒，话题限20；约定v4。managedChannels 由 patch dsh-collab-config 声明 pet-locus，供 Pet Locus 代理成员接入（change pet-locus-collab-integration）。11工具，入口collab_status。dataDir须由单一Host进程独占（不跨pid命名空间）、在workspace/部署目录外且0700；启动按死亡证明自动清残锁，损坏日志停机dsh-collab-salvage或换新spaceId（抢救后seq复用）。只接受入队，不自动重发。升级复核官方cold preset和真实关闭预算。移除关闭工具与存储但保留台账（2026-10-20 用户授权日常启用）。'
@@ -107,7 +107,7 @@ customizations:
   - id: dsh-openspec
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 官方 OpenSpec Skills 与 commands 的受管 DSH adapter
     note: '自研适配器,spec dsh-openspec-session/-updates;上游为 @fission-ai/openspec 官方 CLI/templates(遵循其发布许可),先行作品见 NOTICE。信任面:仅请求无凭据的 npm registry latest 元数据(updateCheck 可关);受管 CLI 默认关闭遥测(telemetry: adapter-off)与自身更新检查,不传输会话、代码、路径或 provider 凭据;升级/回滚只经调用会话的 Bash 且须 --approve。升级复核:精确版本记在 packages/dsh-openspec/package.json 与根 lockfile(此处不写版本),升级前验证官方 renderer parity、CLI smoke、lockfile integrity。移除:enabled:false 后 dsh build,会话结束后手动删 generations 目录(v1 不 purge)。宿主层 Skill provider 会进入 Pet scope,见 BACKLOG.md D006。'
@@ -115,7 +115,7 @@ customizations:
   - id: dsh-memex
     type: package
     source: local
-    version: 0.4.8
+    version: 0.5.0
     enabled: true
     enabledEnv: DSH_MEMEX_ENABLED  # 紧急熔断：设 DSH_MEMEX_ENABLED=0 即可在下次 build 时移除
     brief: memex 持久记忆原生接入(scope 隔离/跨库检索/守门 + 「记忆」设置页)
@@ -134,7 +134,7 @@ customizations:
   - id: dsh-sidebar-session-provider-icon
     type: package
     source: local
-    version: 0.1.13
+    version: 0.2.0
     enabled: true
     brief: 侧边栏会话行当前选中模型品牌 logo(选择器即时切换)
     note: '自研,spec dsh-sidebar-session-provider-icon(chg:selection-freshness、magpie-route、gateway-model-brand、gateway-transit-tier)。Web client 按 store 身份观测官方 modelDirectories 即时选择:每次列表/DOM 信号重新解析,换代重订阅并重读快照,失效时改用持久投影 modelSelection.next→最近请求;行身份取官方 data-row-key(session:<id>),同名会话不串用徽标;复合 icon 最多三层:主图 provider、右下 model 厂商、左下 Magpie 中转平台(仅当上游段是可识别品牌且异于厂商;10px 裸 glyph 落 badge 左 4px 空隙,不压 StateDot);品牌 SVG 随包落盘(@lobehub/icons-static-svg@1.94.0、anomalyco/opencode、yetone/magpie,均 MIT),不手绘、运行时不访问 CDN;不触碰官方 StateDot/时间/菜单/拖拽,定位失败静默降级,不自发网络请求。升级复核:DSH 升级后回归 row-locator 的行 DOM 假设。移除:enabled:false → dsh build → 重启。'
@@ -143,7 +143,7 @@ customizations:
   - id: dsh-session-id-copy
     type: package
     source: local
-    version: 0.2.2
+    version: 0.3.0
     enabled: true
     brief: 标题右侧 6 位 session id 徽标(点击复制完整 id + toast;标题恢复官方)
     note: '自研,spec dsh-session-id-copy(change session-title-id-badge)。0.2.0 起以 npm 包名 dsh-session-id-copy 发布(MIT,独立镜像 prgrmrwy/dsh-session-id-copy),条目 id、目录名与 npm 名一致。Web client 订阅官方 sessions list(current 为 id 真相源),在标题旁插入 6 位 session id 徽标,点击复制完整 id;标题保持官方 disabled 原样。无 Host 能力、无网络请求、不读取会话内容;官方 DOM 变化或剪贴板被拒时静默降级。升级复核:官方标题区结构变化时只需改 src/client/title-locator.ts。移除:enabled:false → dsh build → 重启,无持久数据。'
@@ -151,7 +151,7 @@ customizations:
   - id: system-clock
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 设置面板底部 DSH 主机系统时钟(24h + 时区 + hostname)
     note: '自研,B019,spec settings-system-clock。Host 经 Connection RPC /dsh-system-clock 暴露只读的主机时间/时区/hostname,Web 在设置面板底部渲染 24h 时钟,不可达时显式降级而不回退浏览器时间;无外部网络、不写入。⚠ 回环边界由 connection 层统一施加(非回环 Host 403、未认证 401);公开 manifest 不配置 trustedHosts;本机若在 .env.local 设 DSH_TRUSTED_HOSTS,该通道随之可经对应域名访问,前面必须另有认证层,不得顺手添加。升级复核:DSH 升级后回归 connection 的 Host fence。移除:enabled:false → dsh build → 重启。'
@@ -159,7 +159,7 @@ customizations:
   - id: home-network-model-guard
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 出口位于受限地区时禁用 Claude 系列模型发送(输入框禁用 + 原因文案)
     note: '自研,spec home-network-model-guard(change trusted-egress-claude-guard)。Host 经两个互为备份的 HTTPS Geo 服务判定 DSH 主机出口国家(默认阻断 CN,本地 config.json 可改),blocked/unknown 对未豁免 provider 的 Claude 系列 fail-closed:Web 禁用输入框,Host 在 llm/stream 拒绝;非 Claude 不受影响。exemptProviders 按 route ID 精确匹配,默认由 home-network-model-guard-config 显式豁免 Magpie 各归属 route,设置页可清空撤销。信任面:仅访问两个声明的 IP 归属服务,不探测 Anthropic/Cloudflare,不落盘 IP;通道默认仅回环可达;本机 .env.local 的 DSH_TRUSTED_HOSTS 会把它一并放宽到所列域名(前面必须另有认证层,不得顺手添加)。含临时 composer min-height 补偿,运行体恢复最小高度后应删除。升级复核:blocks 共存语义与 llm/stream 门禁。移除:enabled:false → dsh build,门禁与提示全部卸载。'
@@ -167,7 +167,7 @@ customizations:
   - id: dsh-auto-model-routing
     type: package
     source: local
-    version: 0.7.1
+    version: 0.8.0
     enabled: true
     brief: 主模型保持，独立选配子任务能力与投入，显示决策分布并记录分配反馈
     note: '自研,单一AUTO策略:独立能力/投入判断,官方fresh子身份绑定与恢复;主模型不换,不自动max,新会话默认MANUAL。家族知识在src/strategies注册表,与网关解耦。判档问题来自内置不可变预设(src/presets,缺省reasoning-depth=旧rubric逐字节,可选effort-as-verification),设置preset选择,快照记preset。包内skill同启停。决策服务OpenRouter/TypeSafe/Concentrate/自定义可选,凭据走credentials或只读启动环境;外发≤8000字当前任务及前轮摘要,形态脱敏尽力。无跨服务fallback/自动重试。设置:$DSH_HOME/plugins/dsh-auto-model-routing/config.json;状态与反馈:$DSH_HOME/state/auto-model-routing,反馈仅观察。fork不支持;teammate仅mock覆盖。降级0.6.6:preset被忽略,带preset绑定被旧版跳过(账本不改)。0.6.7修热载后芯片消失。回滚到0.4.2见CHANGELOG。停用:enabled:false→dsh build。'
@@ -175,7 +175,7 @@ customizations:
   - id: dsh-pet
     type: package
     source: local
-    version: 0.2.16
+    version: 0.3.0
     enabled: true
     brief: 常驻桌宠 Agent 入口(Pet Task/Invocation/可信来源快照/受管 Skill store)
     note: '自研,spec dsh-pet/pet-lark-channel/pet-locus-collaboration/pet-compat-minimization。Host+Web,状态在 $DSH_HOME/plugins/dsh-pet/sqlite;凭据留在 lark-cli,不读 provider 凭据。飞书默认关闭,allowlist 为空静默拒绝;lark-cli>=1.0.97,单条 event+subscribe,同应用其它 profile 不可并行订阅。三层 Locus 使用官方子会话/结算/冷读和固定 locus-base;四项历史补丁退役,七个 owner 使用官方包。已无 compat 运行体,Host 使用官方精确运行体;team-membership 退役,所有者接受 agent-team roster 窗口风险。移除 tools 最终重查扩大 guard 到工具体的时间窗,连同完整 profile 实测的 checkpoint 落盘等待,所有者已接受;见 locus-three-tier-structure/design。管理面限回环或 --trusted-host 同源。移除:enabled:false→dsh build→重启。0.2.16 停止发现文件采用原生 Windows 私有 ACL。Lottie 单文件表情;下载沿用 Host 网络/代理。'
@@ -217,7 +217,7 @@ customizations:
   - id: jev-workflow-router-hook
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 即将建 OpenSpec change 且未用过 router 时,提醒一次先取 Jev 路由建议
     note: '自研,spec jev-workflow-routing(change add-jev-router-openspec-reminder-hook,用户 2026-11-10 批准)。Host 订阅 tools/post-execute:skill 加载 openspec-propose 或 bash 含 openspec new change,且该 agent 未加载过 jev-workflow-router、未调用过 *jev_classify/*jev_decide 时,在 additionalContexts 前附一条带来源标签的提醒,每 agent 至多一次;工具结果与下游 block 原样保留。永不拦截/改写,不调用 Jev,不写盘,不联网;状态仅在内存,Host 重启后恢复的会话可能多提醒一次。$DSH_HOME/skills/jev-workflow-router/SKILL.md 不存在或 DSH_JEV_WORKFLOW_ROUTER_DISABLED 为真时静默。升级复核:DSH tools/post-execute 与 PostToolDecision.additionalContexts 语义、skill/bash 参数名。移除:enabled:false → dsh build → 重启。'
@@ -310,7 +310,7 @@ customizations:
   - id: subscriptions-sandbox-shim
     type: package
     source: local
-    version: 0.1.1
+    version: 0.2.0
     enabled: true
     brief: 订阅 provider 工具面 sandbox 字段与 Responses 历史配对清洗(shim)
     note: '自研,spec subscriptions-sandbox-shim;上游 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7 的部署侧缓解:在适配器边界剥离 sandbox_permissions/justification(schema 出站 + arguments 入站),并清理中断 subagent settlement notice 注入父会话的孤立 tool-call(避免 Codex No tool output found HTTP 400);默认只作用 codex/grok。⚠ 仅限 danger-full-access + approval: never 的部署;受限部署(read-only/workspace-write + ask)必须 enabled: false,否则合法升级会被误剥。升级复核:订阅插件的路由 id 变化时回归。移除:上游修复后 enabled:false 或删除条目。'
@@ -326,7 +326,7 @@ customizations:
   - id: sidebar-session-resources
     type: package
     source: local
-    version: 0.2.0
+    version: 0.3.0
     enabled: true
     brief: 文档/资料面板(会话链接 + 远端路径/复制/下载 + 文件卡片下载)
     note: '自研,spec sidebar-session-resources(2026-10-19 由 session-links 改名,让出名字给团队版飞书 session-links)。better-sidebar 右侧工作台「文档/资料」tab:收集当前会话的 URL 与产出文件并分类(MR/部署/工作项/制品/其他);Host 经只读 Connection RPC /dsh-sidebar-session-resources 读完整会话日志作基线,浏览器增量采集。0.2.0 起需 DSH>=0.2.2-rc.1:官方 workspaceFiles 按会话解析远端完整路径,可复制/在编辑器打开;卡片官方 actions 插槽亦提供下载;readBytes 原字节交给官方 fileActions 下载到浏览器设备(默认完整文件上限32MiB,目录/最终符号链接拒绝,切会话取消)。不外发、不读写凭据、不持久化;组织域名走 config(reviewHosts/trackerHosts,私有 overlay 注入)。依赖 dsh-better-sidebar(peer>=0.16.0,缺失不激活)。升级复核:tab API/会话节点/官方文件契约;通道沿用 Connection 围栏。移除:enabled:false → dsh build → 重启。'
@@ -334,16 +334,17 @@ customizations:
   - id: better-sidebar
     type: package
     source: remote
-    spec: dsh-better-sidebar@0.30.1
-    version: 0.30.1
+    spec: dsh-better-sidebar@0.34.1
+    version: 0.34.1
+    integrity: sha512-4GUxzJPODZSE90sA3CU3CjwzZYNMwbNI65408pe8l0tOv7eu+L10FQ+N1uQNyWI5nhK7RjBjfVnRDjOIesy74w==
     enabled: true
     brief: 服务化侧边栏工作台
-    note: '第三方 https://github.com/omdsh-dev/DSH-better-sidebar(MIT)。右侧栏/底部面板工作台,开放 ctx.betterSidebar.registerTab(sidebar-session-resources 依赖)。信任面较重:文件管理、内嵌浏览器、终端(官方 terminal 能力,不持有 PTY)、Git 面板、后台任务、侧边对话(继承完整上下文,可关);可选工具 terminal_*/sidebar_open 默认关。0.30.1(peer ^0.2.2-rc.1)是 0.2.2-rc.1 宿主线的对应构建,并修复设置页「侧边卡片」双图标:改用官方 settings.section.icon 槽,删除按文案标记行、按钮伪元素与全页 MutationObserver(0.30.0 起另带侧边对话图片/GenUI 可选面、草稿备份等)。复核 2026-11-09:依赖集与出站域名同 0.28.2、无安装脚本、registerTab 契约未变。回滚:改回 0.28.2 与其 integrity(仅 0.2.1 宿主线)。 pin 校验 sha512-f+DlDz9yYQUXbAAus3e8tSKykVd2uuDxiPvw375+lKfDG1wQDFzzuM4mOCrev+3AVCzkoYueqe4UKf03R1t7mA=='
+    note: '第三方 https://github.com/omdsh-dev/DSH-better-sidebar(MIT)。右侧栏/底部面板工作台,开放 ctx.betterSidebar.registerTab(sidebar-session-resources 依赖)。信任面较重:文件管理、内嵌浏览器、终端(官方 terminal 能力,不持有 PTY)、Git 面板、后台任务、侧边对话(继承完整上下文,可关);可选工具 terminal_*/sidebar_open 默认关。0.34.1 要求 DSH >=0.3.0-rc.1 <0.4.0，仍声明 React 18。2026-12-13 对照发布包，运行依赖仅 ws，无安装脚本。新增 GitHub 原始文件链接解析及飞书 CLI 下载逻辑，需核对触发条件与授权。回滚须随 0.2.2 宿主一起恢复 0.30.1。'
   # 自研(local):本地服务浏览器 — better-sidebar 右侧工作台 tab,经 DSH Host 同源代理访问 Host 本机回环端口
   - id: dsh-host-browsing
     type: package
     source: local
-    version: 0.1.0
+    version: 0.2.0
     enabled: true
     brief: 本地服务 tab(经 DSH Host 同源代理在侧栏打开 Host 本机 127.0.0.1:端口,跨机免建隧道)
     note: '自研,spec sidebar-local-service-browser。右侧「本地服务」tab:输入 127.0.0.1:端口(含 localhost、[::1])即显示 DSH Host 机器上的该端口,经 Cockpit 跨机免 SSH 隧道。Host 在 DSH 同源 server 加 /dsh-local-service 代理、WebSocket 入口与 index 历史守卫(tapIndex);请求须有 DSH 会话且 Sec-Fetch-Site 同源,只连 Host 回环并排除 DSH 端口。信任面:被代理页面与 DSH 同源,可调用 DSH API(D9),只开信任的服务;代理 cookie 会被浏览器发往你电脑同一回环主机的其它本机服务(D4 残余风险)。已知例外:Worker、嵌套 iframe、未受控时 window.stop 前已解析的脚本;跨文档后退先向 DSH 同名路径发一次 GET。仅 Chromium;需 DSH>=0.2.2-rc.1,依赖 better-sidebar(缺失不激活)。升级复核:requestRejection 检查顺序、tapIndex 顺序、fallback 行为、registerTab。回滚:enabled:false → dsh build → 重启;残留 SW 见包 README。'
@@ -446,7 +447,7 @@ customizations:
   - id: dsh-magpie-connector
     type: package
     source: local
-    version: 0.7.7
+    version: 0.8.0
     enabled: true
     brief: 接入自托管 Magpie 网关；按 owned_by 原生分组，含保存前线路检查、用量卡片、侧栏额度卡、生图交接与 Access
     note: '自研 MIT。按 owned_by 注册 dsh-magpie-connector-<owner>，旧单路由无别名。只读线路凭据，探测仅 TCP，undici 直连白名单且拒绝重定向。仅「复制 Key」经 POST 返回单条直连 key，no-store，仅写剪贴板，Access 不回传。生图只读 GET /models?kind=image，可复制 Base URL、Key、模型 ID，不改其他插件配置、不代理图片请求。用量卡 GET 只读缓存，POST 刷新。Codex 重置经 POST /magpie/quotas/codex-reset，周用量≥80% 时取最早到期卡，须两次确认，4xx 未消耗，响应无法解析则锁账号到重启。入口需放行，key 需完整权限。升级复核 AUTO、guard 路由、凭据脱敏、重置和热载。移除改 enabled:false，执行 dsh build 后重启。'

@@ -79,6 +79,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
 - Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
 
+## 0.3 候选依赖（3.2 进行中，禁止部署）
+
+- 停止旧隔离预览后，将清单和两个官方包切到 0.3.0-rc.1。逐一下载 skill-filesystem、mcp-client、better-sidebar 0.34.1 的 npm 归档，重算 SHA-512 与注册表及清单匹配。定制顺序、启用状态、自动更新不变。侧栏仍声明 React 18，实际宿主加载、CLI 下载触发条件与网络权限需在组合验收中复核。
+- 15 个声明宿主范围的包切换到 `>=0.3.0-rc.1 <0.4.0-0`，按 0.x 不兼容升级提高次版本。collab-kernel 与两个 cockpit shim 没有 DSH peer，未改声明。旧锁与新版 Cordis 冲突，在临时目录保留无关锁项、重解宿主相关依赖，再回根目录用 npm 12 生成锁。`npm ci --ignore-scripts`、`npm ls --all` 通过，锁内 115 个 DSH 家族包均为目标版且未嵌套，Zod 仅 4.6.6 一份。
+- 运行体来源、退役兼容环境、包自包含及 peer 等五个根测试文件 30/30。React 19 类型修正后 system-clock、home-network-model-guard 的类型检查和构建通过，测试分别 21/21、96/96。首次完整工作区复查还剩 38 条类型错误，涉及 AUTO、Collab、Host 浏览器、Magpie、Memex 和 Pet。此处仅记录迁移起点，未进行候选组合部署或认定插件兼容。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

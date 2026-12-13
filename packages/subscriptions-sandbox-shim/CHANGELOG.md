@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.2.0 — 2026-12-13
+
+- 运行体兼容范围改为 `>=0.3.0-rc.1 <0.4.0-0`。使用 DSH 0.2 的用户请保留上一版本。
+
 ## 0.1.1 (2026-08-19)
 
 - 修复被中断 subagent 的 settlement notice 把子会话末尾 `tool-call` 注入父会话后,subscriptions Responses 翻译器将其误序列化为无配对 `function_call`,导致 Codex HTTP 400 (`No tool output found for function call ...`)。

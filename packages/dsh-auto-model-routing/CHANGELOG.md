@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 — 2026-12-13
+
+- 运行体兼容范围改为 `>=0.3.0-rc.1 <0.4.0-0`。使用 DSH 0.2 的用户请保留上一版本。
+
 ## 0.7.1 — 2026-11-07 (DSH 0.2.2 line)
 
 - **BREAKING: requires DSH `>=0.2.2-rc.1 <0.3.0`.** `engines.dsh` and every `@deepseek-ai/dsh-*` peer floor moved from `0.2.0-rc.2` to `0.2.2-rc.1`; the other repository packages keep their floors. Version lines: DSH 0.2.0–0.2.1 hosts stay on the published 0.7.0 / 0.6.x (pin 0.7.0 exactly); DSH 0.2.2 and later use 0.7.1+. There is deliberately no dual-path build.

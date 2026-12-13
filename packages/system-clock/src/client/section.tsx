@@ -57,7 +57,7 @@ export async function fetchHostSample(rpc: ClientConnectionRpc): Promise<SystemC
  * @param props - the inject face.
  * @returns the section body, or null while the face is absent.
  */
-export function SystemClockSection(props: SystemClockSectionProps): JSX.Element | null {
+export function SystemClockSection(props: SystemClockSectionProps): React.JSX.Element | null {
   const { rpc, t, locale } = props
   const [frame, setFrame] = useState<ClockFrame | undefined>(undefined)
   const controllerRef = useRef<ClockController | undefined>(undefined)

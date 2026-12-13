@@ -1,6 +1,6 @@
 {
   "name": "dsh-jev-workflow-router-hook",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Host reminder: fetch one Jev workflow-routing suggestion before creating an OpenSpec change (advisory, never blocks)",
   "license": "MIT",
   "type": "module",
@@ -33,19 +33,19 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=22.19",
-    "dsh": ">=0.2.0-rc.2 <0.3.0-0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-rc.1"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-agent": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
     "@types/node": "^24.19.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.0"

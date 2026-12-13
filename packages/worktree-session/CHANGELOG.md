@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 — 2026-12-13
+
+- 运行体兼容范围改为 `>=0.3.0-rc.1 <0.4.0-0`。使用 DSH 0.2 的用户请保留上一版本。
+
 ## 0.1.2
 
 - **Security:** bound Sessions now confine `apply_patch`. Its only argument is Codex patch text whose file headers resolve against the Session cwd (the source main checkout), and the guard previously let it through as an unaudited tool without path-like keys. Every `Add/Update/Delete File` and `Move to` target must now be an absolute path inside the managed worktree and passes the physical symlink containment; header-less patches and schema drift fail closed.

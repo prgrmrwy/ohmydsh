@@ -41,7 +41,7 @@ async function fetchStatus(rpc: ClientConnectionRpc): Promise<GuardStatus | null
  * @param props - the inject face.
  * @returns the page body, or null while the face is absent.
  */
-export function GuardSettingsSection(props: GuardSettingsProps): JSX.Element | null {
+export function GuardSettingsSection(props: GuardSettingsProps): React.JSX.Element | null {
   const { rpc, t } = props
   const [status, setStatus] = useState<GuardStatus | null>(null)
   const [blockedText, setBlockedText] = useState('')

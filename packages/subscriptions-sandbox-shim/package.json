@@ -1,6 +1,6 @@
 {
   "name": "dsh-subscriptions-sandbox-shim",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Strip DSH sandbox escalation fields (sandbox_permissions/justification) from subscription provider (codex/grok) tool faces — deployment-side mitigation for dsh-plugin-subscriptions issue #7 (\"not strictly wider\"). Host-only plugin, no client bundle.",
   "license": "MIT",
   "type": "module",
@@ -18,17 +18,17 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-rc.1",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0 || ^0.3.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.1"
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.2 <0.3.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "ohmydsh": {
     "docTier": "C"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.1"
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.1"
   }
 }
