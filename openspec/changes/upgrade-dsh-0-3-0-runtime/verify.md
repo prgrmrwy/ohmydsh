@@ -68,6 +68,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 旧版另取 tool-web 注册的 when 条件，12 组结果与 ready 一致。目标在同一模拟 Magpie Agent 上触发凭据引用更新，依次无凭据、只有 Key、只有账号、均撤销，官方 AgentToolRegistry 中 web_search 依次隐藏、显示、显示、隐藏。上述探针直接指定各版提供方，完整组合还需检查实际配置和模型首请求。
 
+## 工作树与 Pet 工具对照
+
+- 旧版 worktree-session 复跑 git-operation、source-binding、recovery、archive、repo-clean、merge-proof、http、guard、agent-loop-context 共 65/65。临时 Git 仓库覆盖创建、恢复、身份失效拒绝、归档状态、脏树和未合入保护。独立 AgentLoop 夹具覆盖继承、清理后工具拒绝和解除，HTTP 测试覆盖不可信来源。补丁路径和切换目录为守卫级测试，真实绑定会话的目标版工具调度仍待验证。
+- 旧版 Pet 的 locus-project-read-guard、locus-child-preset-runtime 共 19/19。另用两版官方 workingDirectory.set 把合成会话切到原目录内的子目录。保持 header.cwd 不变，分别对官方 glob、grep 省略 path，截获 subprocess.spawn 参数后停止。两版本地调用的 cwd 都是子目录。Pet 的 project-read-guard.ts 只读 header.cwd，与实际工具选择目录的依据不同。迁移时必须证明默认目录仍在授权范围内，无法证明时拒绝。本探针未测试远端执行或实际读取文件。
+- 直接收集执行器所用 tool-subagent-control 的注册项，在真实父子实例上调用工具定义。旧版提供 list_agents、send_message、interrupt_agent，自中断返回 UNAUTHORIZED，父用 agent_id 中断阻塞的子会话，观察到 aborted。0.3 显式 interrupt=true 时另有 wait_agent，兄弟按名称中断 A 返回 UNAUTHORIZED，父用 agent 参数传 A 的名称后收到 accepted，放开模型流后匹配到 A 的 aborted 和销毁，B 实例未变。interrupt=false 时仅移除 interrupt_agent。该开关需与部署组合中的其他工具注册一起核验，尚未挂载完整执行器 preset。
+
 ## 复跑步骤与未覆盖场景
 
 旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
