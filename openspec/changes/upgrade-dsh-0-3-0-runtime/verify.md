@@ -52,6 +52,22 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 保留 dsh-image-gen 0.12.6。旧预览与单独安装该插件的 0.3 空白 Web profile（独立 HOME 和 DSH_HOME，忽略安装脚本，未装 btw）都从侧栏「插件 → 已安装插件 → 查看 dsh-image-gen」进入详情。这里与 manifest 说明的「设置 › 插件」有差异。两端首次打开和重载后各有一处图像生成设置，版本来源一致，设置行内均有 16 个 input 或 select，含 OpenAI 兼容入口。0.3 上客户端打印 canvas bundle，启用状态为真，展开兼容渠道后控件增至 25 个，默认提供方未切换。将隔离配置中保存到工作区的勾选取消并重载，再恢复并重载，分别读回 false、true。未填密钥，未触发出图或连接测试。旧设置依赖名的静态差异未复现为页面故障，无需据此禁用或报障。完整组合仍须回归。
 
+在同一 0.3 图像插件组合中，模拟 Messages 服务收到 40 个工具声明，包含 generate_image、generate_images、edit_image。实际执行的是读取合成文件，未验证图片生成结果。
+
+## 搜索提供方与自动计费
+
+用 Node 24.22.3 分别加载官方 0.2.2-rc.1 的 web-search-deepseek 和 0.3.0-rc.1 的 web-deepseek-api，后者接真实 DeepSeekAuth，计费取 auto。模拟会话路由、凭据存储和账号服务，用内存 fetch 替身核对目标地址、鉴权种类与调用次数，未联网计费。每版按三条路由与 Key、账号各有无交叉运行 12 组。
+
+| 模型路由 | 旧 deepseek-official | 目标 deepseek-search-api |
+| --- | --- | --- |
+| DeepSeek API Key | 只用 Key | 只用 Key |
+| DeepSeek 账号 | 先账号，缺失时用 Key | 同旧版 |
+| 模拟 Magpie | 只用 Key | 先 Key，缺失时用账号，可能产生账号费用 |
+
+各组 ready 与实际选择一致。没有可用凭据时返回 WEB_PROVIDER_CREDENTIAL_MISSING，零请求。成功时旧版请求指定的搜索地址下的 /messages，目标只请求所选凭据对应模型服务源站下的 /v1/tools/search，不带模型路径前缀。移除账号模型连接后，模拟 Magpie 仅有账号时使用 DEEPSEEK_BASE_URL 的源站。模拟请求中途账号注销并使 fetch 失败，收到已登出提示，移除账号后下一次调用被拒。
+
+旧版另取 tool-web 注册的 when 条件，12 组结果与 ready 一致。目标在同一模拟 Magpie Agent 上触发凭据引用更新，依次无凭据、只有 Key、只有账号、均撤销，官方 AgentToolRegistry 中 web_search 依次隐藏、显示、显示、隐藏。上述探针直接指定各版提供方，完整组合还需检查实际配置和模型首请求。
+
 ## 复跑步骤与未覆盖场景
 
 旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
