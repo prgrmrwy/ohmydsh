@@ -79,6 +79,10 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
 - Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
 
+## 工具链（3.1）
+
+根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
+
 ## 0.3 身份、单实例释放与请求时序（2.2）
 
 - 复用上述 0.3 队列组合。A 首次完成并销毁后，保持 B 阻塞，再冷恢复 A。两者 rootOf 都是同一个父对象。用已销毁的旧 A 和复用当前 A 的 id、session 的普通对象分别查询，都返回 UNAUTHORIZED。来源、直接父和本次登记仍需独立核验。

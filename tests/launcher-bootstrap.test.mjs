@@ -34,13 +34,14 @@ test('test_missing_toolchain_is_actionable', async () => {
   assert.match(result.message, /npm/)
 })
 
-// DSH 0.2.2 raised its minimum Node to 24.9; the repository floor must not admit older runtimes.
-test('test_root_engines_node_meets_dsh_minimum', async () => {
+test('bootstrap enforces the DSH 0.3 Node ranges before installing dependencies', async () => {
   const { checkToolchain } = await bootstrap()
-  const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-  const check = (nodeVersion) => checkToolchain({ nodeVersion, npmVersion: '11.6.2', engines: pkg.engines, recommended: '24.20.0' })
-  assert.equal(check('24.8.0').ok, false, `engines.node ${pkg.engines.node} must reject Node 24.8.0`)
-  assert.equal(check('24.9.0').ok, true)
+  const { engines } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+  const recommended = (await readFile(path.join(root, '.nvmrc'), 'utf8')).trim()
+  assert.equal(engines.node, '^24.22.3 || >=26.13.1')
+  const check = nodeVersion => checkToolchain({ nodeVersion, npmVersion: '10.0.0', engines, recommended }).ok
+  for (const version of [recommended, 'v24.22.3', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) assert.ok(check(version), version)
+  for (const version of ['24.22.2', '25.99.0', '26.13.0', '26.13.1-rc.1', '27.0.0-nightly', 'bad']) assert.equal(check(version), false, version)
 })
 
 test('test_engines_recommendation_and_docs_agree', async () => {

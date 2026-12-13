@@ -10,25 +10,26 @@ import managers from './lib/package-manager.cjs'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REQUIRED = ['zx', 'js-yaml', 'yaml', 'semver', 'typescript']
 
-function versionParts(value) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:([-+]).*)?$/.exec(String(value).trim())
-  return match ? { numbers: match.slice(1,4).map(Number), prerelease: match[4] === '-' } : null
+// Bootstrap runs before npm ci. Only support the stable ranges used by our engines.
+function meetsEngine(value, range) {
+  const actual = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.exec(String(value).trim())
+  if (!actual) return false
+  const [major, minor, patch] = actual.slice(1).map(Number)
+  return String(range).split('||').some(part => {
+    const minimum = /^(>=|\^)\s*([1-9]\d*)\.(\d+)\.(\d+)$/.exec(part.trim())
+    if (!minimum) return false
+    const [a, b, c] = minimum.slice(2).map(Number)
+    if (major !== a) return minimum[1] === '>=' && major > a
+    return minor > b || (minor === b && patch >= c)
+  })
 }
 
 export function checkToolchain({ nodeVersion, npmVersion, engines, recommended }) {
   const details = `Node ${String(nodeVersion || 'missing')} / npm ${String(npmVersion || 'missing')}; required Node ${engines.node}, npm ${engines.npm}`
   for (const [tool,value] of [['node',nodeVersion],['npm',npmVersion]]) {
-    const minimum = /^>=\s*(\d+\.\d+\.\d+)$/.exec(String(engines[tool]))?.[1]
-    const actual = versionParts(value)
-    const min = versionParts(minimum)
-    if (!actual || !min) return { ok:false, message:`${details}. Cannot validate ${tool}; install a supported Node/npm from https://nodejs.org/` }
-    let comparison = 0
-    for (let i = 0; i < 3; i++) {
-      if (actual.numbers[i] !== min.numbers[i]) { comparison = Math.sign(actual.numbers[i]-min.numbers[i]); break }
-    }
-    if (comparison < 0 || (comparison === 0 && actual.prerelease)) return { ok:false, message:`${details}. ${tool} is below minimum; upgrade via https://nodejs.org/` }
+    if (!meetsEngine(value, engines[tool])) return { ok:false, message:`${details}. Unsupported or missing ${tool}. Install a supported version from https://nodejs.org/` }
   }
-  const message = `${details}.` + (String(nodeVersion).replace(/^v/,'') === recommended ? '' : ` Recommended Node ${recommended} (.nvmrc); actual ${nodeVersion} meets the minimum and may continue.`)
+  const message = `${details}.` + (String(nodeVersion).replace(/^v/,'') === recommended ? '' : ` Recommended Node ${recommended} (.nvmrc); actual ${nodeVersion} meets the requirements and may continue.`)
   return { ok:true, message }
 }
 
