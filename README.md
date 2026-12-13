@@ -176,6 +176,7 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 - [width-tiers](https://github.com/aaronlei/dsh-width-tiers) — Switches the conversation width between five tiers.
 - [better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) — Turns the sidebar into a service-backed workbench with tabs.
 - [dsh-opencode-session-header](https://github.com/beihzb/dsh-opencode-session-header) — Sends the session header that OpenCode Go requires, fixing missing-session errors.
+- [dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) — Generate and edit images in a conversation and browse the gallery.
 - [michengai-btw](https://github.com/MichengAI/dsh-btw) — Adds `/btw` for one-off side questions answered from the current context; by default it runs no tools and does not write back to the main conversation.
 - [dsh-magpie-connect](https://github.com/bitxeno/dsh-magpie-connect) — Brings the models of a Magpie AI gateway into the model picker, alongside the direct providers.
 
@@ -221,6 +222,7 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 - [memex-recall-report](skills/memex-recall-report/SKILL.md) — Reports memory recall statistics and which cards are never recalled.
 - [memex-eval](skills/memex-eval/SKILL.md) — Runs or reads the fixed fictional memex selftest; a pipeline check, not an effectiveness evaluation.
 - [weekly-insights](skills/weekly-insights/SKILL.md) — Local session retrospective like Claude Code `/insights`: streams session logs, tags each session and caches the result, writes an HTML report with improvement prompts.
+- [phone-import-nas](skills/phone-import-nas/SKILL.md) — Import phone photos and videos into Synology Photos with deduplication and a rollback script.
 - [publish-dsh-plugin](skills/publish-dsh-plugin/SKILL.md) — Owns the self-developed plugin publishing SOP: README, automatic mirrors, npm and GitHub Releases, and marketplace verification.
 - [add-dsh-plugin](skills/add-dsh-plugin/SKILL.md) — Adds a remote plugin to the manifest, builds it and asks about a restart.
 - [remove-dsh-plugin](skills/remove-dsh-plugin/SKILL.md) — Removes a plugin from the manifest, builds and asks about a restart.

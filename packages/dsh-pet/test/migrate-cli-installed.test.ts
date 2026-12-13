@@ -31,10 +31,10 @@ function link(from: string, to: string): void {
 /** Pack the package and lay it out like `npm install` would, without hoisting. */
 function installFromTarball(): { readonly bin: string; readonly cwd: string; readonly installed: string } {
   const root = mkdtempSync(path.join(tmpdir(), 'pet-installed-'))
-  const packed = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', root], { cwd: PACKAGE_DIR, encoding: 'utf8' })) as { filename: string }[]
+  const packed = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', root], { cwd: PACKAGE_DIR, encoding: 'utf8' })) as { filename: string }[] | Record<string, { filename: string }>
   const installed = path.join(root, 'node_modules', 'dsh-pet')
   mkdirSync(installed, { recursive: true })
-  execFileSync('tar', ['-xzf', path.join(root, packed[0]!.filename), '-C', installed, '--strip-components=1'])
+  execFileSync('tar', ['-xzf', path.join(root, Object.values(packed)[0]!.filename), '-C', installed, '--strip-components=1'])
 
   const manifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8')) as Manifest
   const repoResolve = createRequire(path.join(PACKAGE_DIR, 'package.json'))

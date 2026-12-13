@@ -176,6 +176,7 @@ tests/                   仓库级测试
 - [width-tiers](https://github.com/aaronlei/dsh-width-tiers) — 在五档之间切换对话区宽度。
 - [better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) — 把侧边栏变成服务化的多标签工作台。
 - [dsh-opencode-session-header](https://github.com/beihzb/dsh-opencode-session-header) — 发送 OpenCode Go 要求的会话头，修复缺少会话 ID 的报错。
+- [dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) — 在会话内生成和编辑图片，并在画廊中浏览。
 - [michengai-btw](https://github.com/MichengAI/dsh-btw) — 增加 `/btw` 旁问：只依据当前上下文一次性作答，默认不执行工具，也不写回主会话。
 - [dsh-magpie-connect](https://github.com/bitxeno/dsh-magpie-connect) — 把 Magpie AI 网关的模型接入模型选择器，与直连 provider 并存。
 
@@ -221,6 +222,7 @@ tests/                   仓库级测试
 - [memex-recall-report](skills/memex-recall-report/SKILL.md) — 统计记忆召回情况，并列出从未被召回的卡片。
 - [memex-eval](skills/memex-eval/SKILL.md) — 运行或读取 memex 固定虚构自检；只检查评估链路，不是有效性评估。
 - [weekly-insights](skills/weekly-insights/SKILL.md) — 类似 Claude Code `/insights` 的本地会话复盘：流式读取会话日志，逐会话打标签并缓存，生成带改进建议的 HTML 报告。
+- [phone-import-nas](skills/phone-import-nas/SKILL.md) — 将手机照片和视频导入 Synology Photos，按内容去重并生成回滚脚本。
 - [publish-dsh-plugin](skills/publish-dsh-plugin/SKILL.md) — 内聚自研插件发布 SOP：README、自动镜像、npm 与 GitHub Release、商店验收。
 - [add-dsh-plugin](skills/add-dsh-plugin/SKILL.md) — 把远端插件加入 manifest、build，并在重启前询问。
 - [remove-dsh-plugin](skills/remove-dsh-plugin/SKILL.md) — 从 manifest 移除插件、build，并在重启前询问。
