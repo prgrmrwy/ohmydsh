@@ -79,7 +79,13 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
 - Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
 
-## 0.3 候选依赖（3.2 进行中，禁止部署）
+## 0.3 候选依赖与公共装配（3.2，禁止部署）
+
+- 在隔离工作树使用 Node 24.22.3 和 0.3.0-rc.1。Worktree Session 类型检查、构建和 234 项测试通过。Memex 六个离线文件 37/37，通过显式启用 Team 的无门禁正控。启用和缺席 Team 的两个裁判用例均在已移除的 `isOwnedBy` 处失败。生产离线用例还需按实际 JSONL 实例和版本识别后端，两项留给 3.6。
+- Pet 工具作用域、执行守卫及中止后冷读等八个文件 62/62，主会话专项 2/2。恢复后注册的 `interrupt_agent` 对普通会话可见、对主会话不可见。主会话自有 `apply_patch`、`interrupt_agent`、`team_task_create` 均未执行，协作正控可用。这里只验证原生注册表，PTC 与真实工作树另见 3.8 验收要求。
+- AUTO 四个集成文件 103/114，失败涉及空种子、子路由、取消、恢复和重试（3.5）。Pet 构建仍有七处类型错误，涉及 QA 激活和连接接口。直接运行源码测试还发现初次入队认领、子预设 inbox 和 HTTP 鉴权失败（3.7、3.9）。以上结果不能用于放行组合启动。
+- Collab 的 `test:components` 仍有两个活跃的 `.mjs` 入口未迁移。`component-seams.test.mjs` 从 `dsh-session` 导入已移除的默认导出，写入和冷读装配均需更新。`support/controller-harness.mjs` 仍装载旧 Session 插件，`controller-seams.test.mjs` 还调用 `isOwnedBy`。3.6 将两条路径与身份校验一起迁移和验证。`test:host` 先运行固定 0.2.0-rc.2 的 `released-host-seams.mjs`，`official-composition.mjs` 也使用旧 Session 装配，不计为目标版验证。3.6 需另行确认实际 0.3 官方组合。
+- 扫描 packages 的 TS/TSX 源码与测试，未发现旧 native executor、实验 Team 包、Session 默认导入、`tools.schemas` 和 `ctx.root`。AUTO 的 `host-capability-probe.mjs` 和 `host-probe-children.mjs` 明确检查 0.2.0-rc.2，`probe-managed-identity.mjs` 复现旧版 `spawn_teammate` 与 catalog 的反例。三者由外部指定旧依赖目录，未接入当前包的构建和测试，保留作历史材料，不作为 0.3 验收依据。AUTO 对该旧工具名的处理和模拟用例随 3.5 核对。Pet 主会话保留对同名自有工具的拒绝。启动器单独在 3.3 迁移。
 
 - 停止旧隔离预览后，将清单和两个官方包切到 0.3.0-rc.1。逐一下载 skill-filesystem、mcp-client、better-sidebar 0.34.1 的 npm 归档，重算 SHA-512 与注册表及清单匹配。定制顺序、启用状态、自动更新不变。侧栏仍声明 React 18，实际宿主加载、CLI 下载触发条件与网络权限需在组合验收中复核。
 - 15 个声明宿主范围的包切换到 `>=0.3.0-rc.1 <0.4.0-0`，按 0.x 不兼容升级提高次版本。collab-kernel 与两个 cockpit shim 没有 DSH peer，未改声明。旧锁与新版 Cordis 冲突，在临时目录保留无关锁项、重解宿主相关依赖，再回根目录用 npm 12 生成锁。`npm ci --ignore-scripts`、`npm ls --all` 通过，锁内 115 个 DSH 家族包均为目标版且未嵌套，Zod 仅 4.6.6 一份。
