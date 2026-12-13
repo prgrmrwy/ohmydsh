@@ -4,13 +4,14 @@ import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import Agents, { installModelSelection } from '@deepseek-ai/dsh-agent'
-import Sessions from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import Llm, { LlmAdapter, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Loop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,9 +26,9 @@ async function harness() {
  const ctx = new Context()
  const jev = await fakeJev(json(200, { answers: { depth: { choice: 'higher' } } }))
  ctx.provide('launchEnvironment', createLaunchEnvironmentSnapshot([{ source: 'process', values: { OPENROUTER_API_KEY: 'sk-or-test' } }]) as never)
- for (const p of [Projections, Sessions, Agents, Prompt, Tools, Llm]) await ctx.plugin(p)
- await ctx.plugin(NativeExecutor) // 0.2.2: the loop needs a tool executor in the composition
- await ctx.plugin(Loop, { agents: [] })
+ for (const p of [SessionStore, SessionData, Projections, Agents, Prompt, Tools, Llm]) await ctx.plugin(p)
+ await ctx.plugin(NativeToolRegistry)
+ await ctx.plugin(Loop, { agents: null })
  const calls: GenerateOptions[] = []
  class Adapter extends LlmAdapter {
   async resolveModel(provider: string, model: string) { return { provider, id: model, name: model, reasoning: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id: ReasoningEffortId(id), name: id })) } } }

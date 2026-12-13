@@ -798,12 +798,8 @@ async function initialize(
     if (typeof tools?.restrict !== 'function' || typeof tools.guard !== 'function') {
       throw new PetError('INTERNAL', 'Agent-scoped tools.restrict/guard is unavailable')
     }
-    // restrict only accepts GLOBAL names; absent or scope-local names are
-    // rejected by the runtime. Scoped registrations (Agent Team mounts its
-    // tools into every ordinary root) stay visible, so the guard below is what
-    // refuses them, together with every other denied name.
-    const global = new Set(['bash', 'write', 'edit', ...ctx.tools.schemas().map(tool => tool.name)])
-    tools.restrict({ deny: LOCUS_MAIN_DENIED_TOOLS.filter(name => global.has(name)) })
+    // 0.3 accepts future inherited names. Own registrations still need the guard.
+    tools.restrict({ deny: LOCUS_MAIN_DENIED_TOOLS })
     const denied = new Set(LOCUS_MAIN_DENIED_TOOLS)
     tools.guard(exec => denied.has(exec.name) ? 'Locus 主会话只做协调，不能调用该工具' : undefined)
     registerPetLocusMainTools(scope, locusMainToolsDeps)
@@ -1267,7 +1263,7 @@ async function initialize(
       visibleTools: agent => {
         const live = ctx.agents.get(agent.id as never)
         if (live === undefined) return undefined
-        return ctx.tools.schemas(live).map(schema => schema.name)
+        return ctx.tools.getAll(live).map(schema => schema.name)
       },
     },
     ...(() => {
@@ -1331,7 +1327,7 @@ async function initialize(
             ;(session as { append(type: string, data: unknown): unknown }).append('approval/policy', { policy: 'never' })
             const settings = foldLocusMainSettings(session.snapshotEvents())
             const attestation = attestLocusMainSurface({
-              toolNames: ctx.tools.schemas(live).map(tool => tool.name),
+              toolNames: ctx.tools.getAll(live).map(tool => tool.name),
               approval: settings.approval,
               sandbox: settings.sandbox,
               guarded: LOCUS_MAIN_DENIED_TOOLS,
@@ -1997,7 +1993,7 @@ async function initialize(
           },
           visibleTools: agent => {
             const live = ctx.agents.get(agent.id as never)
-            return live === undefined ? [] : ctx.tools.schemas(live).map(schema => schema.name)
+            return live === undefined ? [] : ctx.tools.getAll(live).map(schema => schema.name)
           },
           // restrict ran first; only a scope that passed installLocusMainScope
           // carries the execution guard over the denied names.

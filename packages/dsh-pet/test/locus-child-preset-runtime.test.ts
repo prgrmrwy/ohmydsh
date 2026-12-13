@@ -22,13 +22,15 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Query from '@deepseek-ai/dsh-session-query'
 import Agents from '@deepseek-ai/dsh-agent'
 import Llm, { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Loop from '@deepseek-ai/dsh-agent-loop'
@@ -124,15 +126,16 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
       await rm(root, { recursive: true, force: true })
     })
     await ctx.plugin(Llm)
-    await ctx.plugin(Sessions)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(Persistence, { root })
+    await ctx.plugin(SessionData)
     await ctx.plugin(Query)
     await ctx.plugin(Prompt, { persona: '' })
     await ctx.plugin(Tools)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(Agents)
     await ctx.plugin(Projections)
-    await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 })
+    await ctx.plugin(Loop, { agents: null, maxParallelToolCalls: 1 })
     await ctx.plugin(FsLocal, { cwd })
     await ctx.plugin(WorkingDirectory, { defaultDirectory: cwd })
     await ctx.plugin(Subagents)
@@ -187,7 +190,7 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
       published.push({
         id: agent.id,
         source: String(source),
-        names: ctx.tools.schemas(agent).map(schema => schema.name),
+        names: ctx.tools.getAll(agent).map(schema => schema.name),
         preset: ctx.agentPresets.composedPreset(agent.ctx),
         headerPreset: agent.session.header.agentPreset,
       })
@@ -226,7 +229,7 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
 
     // Control: the base preset registers the file-writing tools (so the child
     // preset's read-only row is what removes them), plus the global tools.
-    const parentTools = w.ctx.tools.schemas(w.parent).map(schema => schema.name)
+    const parentTools = w.ctx.tools.getAll(w.parent).map(schema => schema.name)
     expect(parentTools).toEqual(expect.arrayContaining(['write', 'edit', 'memex_recall', 'collab_read']))
 
     const created = await w.adapterPort.createChild({

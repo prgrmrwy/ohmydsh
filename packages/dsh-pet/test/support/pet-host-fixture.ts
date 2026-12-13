@@ -5,9 +5,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { installNativeTools } from './native-tools.js'
 import type { LocusRowV20 } from '../../src/host/locus/contract-v20.js'
 import { endpointKeyV20 } from '../../src/host/locus/locus-set-v20.js'
 import * as petStoragePlugin from '../../src/host/storage/plugin.js'
@@ -117,7 +115,7 @@ export interface LoadedHost {
   /** `[dsh-pet]` degradation lines captured while the Host started. */
   degradedDiagnostics: string[]
   publish(sessionId: string, scope: unknown): void
-  toolNames(scope?: unknown): string[]
+  toolNames(scope?: object): string[]
   route(routePath: string): RouteRegistration | undefined
   agentScope(sessionId: string): Promise<{ key: object; scope: Context; dispose: () => Promise<void> }>
   close(): Promise<void>
@@ -135,9 +133,7 @@ export async function loadPetHost(
   const live = new Map<string, { ctx: Context; id: string }>()
 
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await installNativeTools(ctx)
   // The storage hub is composed by `composePetStorage` below, together with
   // Pet's backend and the domain layer, in the order the real Host uses.
   ctx.provide('webServer', {
@@ -258,8 +254,7 @@ export async function loadPetHost(
       ctx.emit('agent/created' as never, { agent: { id: sessionId, ctx: scope } } as never)
     },
     toolNames: scope =>
-      (ctx.tools as unknown as { schemas(s?: unknown): { name: string }[] })
-        .schemas(scope)
+      ctx.tools.getAll(scope)
         .map(schema => schema.name),
     route: routePath => routes.find(route => route.path === routePath) as RouteRegistration | undefined,
     agentScope: async sessionId => {

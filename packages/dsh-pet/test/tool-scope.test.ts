@@ -17,9 +17,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { installNativeTools } from './support/native-tools.js'
 import { PET_CONTEXT_TOOL } from '../src/host/context-tool.js'
 import { PET_LOCUS_FINISH_TOOL, PET_LOCUS_WAIT_TOOL, registerPetTools } from '../src/host/tools.js'
 import type { PetRepository } from '../src/host/repository.js'
@@ -43,18 +41,13 @@ async function hostContext(): Promise<Context> {
   const ctx = new Context()
   // `ToolRuntime` injects `systemPrompt`; without it the service never
   // publishes and `ctx.tools` reads as undefined.
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await installNativeTools(ctx)
   return ctx
 }
 
 /** Tool names one scope's model would actually be offered. */
-function visibleTools(ctx: Context, scope?: unknown): string[] {
-  const runtime = ctx.tools as unknown as {
-    schemas(scope?: unknown): { name: string }[]
-  }
-  return runtime.schemas(scope).map(schema => schema.name)
+function visibleTools(ctx: Context, scope?: object): string[] {
+  return ctx.tools.getAll(scope).map(schema => schema.name)
 }
 
 /**

@@ -2,10 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installNativeTools } from './support/native-tools.js'
 import { runTool } from './support/tool-call.js'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -43,9 +42,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
 
   it('makes every ambient execution/delegation route unreachable while retaining a scoped finish', async () => {
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let effects = 0
     for (const name of [...forbidden, ...allowed]) ctx.tools.register(tool(name, () => { effects += 1 }))
 
@@ -65,7 +62,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
     scope.ctx.tools.restrict(LOCUS_SAFE_TOOL_FILTER)
     scope.ctx.tools.register(tool('pet_locus_finish', () => { effects += 1 }))
 
-    expect(ctx.tools.schemas(agent).map(schema => schema.name)).toEqual([...allowed, 'pet_locus_finish'])
+    expect(ctx.tools.getAll(agent).map(schema => schema.name)).toEqual([...allowed, 'pet_locus_finish'])
     for (const name of forbidden) {
       const result = await runTool(ctx, {
         agent,
@@ -99,9 +96,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
 
   it('layers the safe-tier deny over the persistent safe-plus-shell base', async () => {
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     for (const name of [...allowed, ...LOCUS_FULL_ACCESS_TOOL_NAMES, 'subagent']) {
       ctx.tools.register(tool(name, () => undefined))
     }
@@ -118,7 +113,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
     scope.ctx.tools.restrict(LOCUS_BASE_TOOL_FILTER)
     scope.ctx.tools.restrict({ deny: LOCUS_FULL_ACCESS_TOOL_NAMES })
     scope.ctx.tools.register(tool('pet_locus_finish', () => undefined))
-    const names = ctx.tools.schemas(agent).map(schema => schema.name)
+    const names = ctx.tools.getAll(agent).map(schema => schema.name)
     expect(names).toEqual([...allowed, 'pet_locus_finish'])
     expect(attestLocusComposition(names, 'safe')).toMatchObject({ ok: true, leaks: [] })
     await scope.dispose()
@@ -133,9 +128,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
     // This test pins that platform limit so nobody reads the filter as
     // sufficient, and ties it to the attestation that does catch the leak.
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let effects = 0
     for (const name of allowed) ctx.tools.register(tool(name, () => { effects += 1 }))
 
@@ -161,7 +154,7 @@ describe('Locus safe composition on the loaded ToolRuntime', () => {
     child.ctx.tools.register(tool('pet_locus_finish', () => { effects += 1 }))
     child.ctx.tools.restrict(LOCUS_SAFE_TOOL_FILTER)
 
-    const names = ctx.tools.schemas(childKey).map(schema => schema.name)
+    const names = ctx.tools.getAll(childKey).map(schema => schema.name)
     // Standing plane: removed exactly as the historical test asserts.
     expect(names).not.toContain('bash')
     expect(names).not.toContain('subagent_fork')

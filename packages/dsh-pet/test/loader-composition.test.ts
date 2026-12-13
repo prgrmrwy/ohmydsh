@@ -918,7 +918,7 @@ describe('a locus child is composed at the real creation boundary', () => {
       // A Host reports what that child can actually call, own plane included.
       tools: {
         register: () => () => {},
-        schemas: () => [...visibleToolNames].map(name => ({ name })),
+        getAll: () => [...visibleToolNames].map(name => ({ name })),
       },
     })
     if (options.policy !== 'absent') {

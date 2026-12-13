@@ -20,11 +20,7 @@
 import { LOCUS_MAIN_PRESET } from './aggregate.js'
 import { LOCUS_DELEGATION_DENYLIST } from './composition.js'
 
-/**
- * Tools the official Agent Team plugin registers into every ordinary root's OWN
- * scope (a locus main is one). `tools.restrict` cannot hide scoped
- * registrations, so for these the execution guard is the enforcement.
- */
+/** Also guard own registrations, including the legacy spawn_teammate name. */
 export const LOCUS_TEAM_TOOLS: readonly string[] = Object.freeze([
   'spawn_teammate',
   'send_message',
@@ -42,6 +38,7 @@ export const LOCUS_MAIN_DENIED_TOOLS: readonly string[] = Object.freeze([...new 
   'bash',
   'write',
   'edit',
+  'apply_patch',
   ...LOCUS_DELEGATION_DENYLIST,
   ...LOCUS_TEAM_TOOLS,
 ])])

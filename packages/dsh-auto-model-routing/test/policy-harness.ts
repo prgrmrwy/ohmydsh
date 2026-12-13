@@ -3,7 +3,7 @@ import { expect, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Agents from '@deepseek-ai/dsh-agent'
 import Loop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 // Real subagent stack (extra.real): official runtime, spawn provider, `subagent` tool and jsonl persistence; only the adapter and Jev are fakes.
 import Storage from '@deepseek-ai/dsh-storage'
 import * as Sqlite from '@deepseek-ai/dsh-storage-sqlite'
@@ -16,7 +16,9 @@ import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SpawnProvider from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
 import { realpathSync } from 'node:fs'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -84,9 +86,9 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
     forks.push(await ctx.plugin(Storage)); forks.push(await ctx.plugin(Sqlite, { path: ':memory:' })); forks.push(await ctx.plugin(Domain, { backend: 'sqlite' }))
     forks.push(await ctx.plugin(Persistence, { root: mkdtempSync(join(realpathSync(tmpdir()), 'policy-real-')), compression: 'zstd' }))
   }
-  for (const p of [Projections,Sessions,Agents,Prompt,Tools,Llm]) forks.push(await ctx.plugin(p))
-  forks.push(await ctx.plugin(NativeExecutor)) // 0.2.2: the loop needs a tool executor in the composition
-  forks.push(await ctx.plugin(Loop,{ agents: [] }))
+  for (const p of [SessionStore, SessionData, Projections, Agents,Prompt,Tools,Llm]) forks.push(await ctx.plugin(p))
+  forks.push(await ctx.plugin(NativeToolRegistry))
+  forks.push(await ctx.plugin(Loop,{ agents: null }))
   if (extra.real) {
     forks.push(await ctx.plugin(FsLocal, { cwd: realpathSync(tmpdir()) })); forks.push(await ctx.plugin(WorkingDirectory, { defaultDirectory: realpathSync(tmpdir()) }))
     forks.push(await (ctx.plugin as unknown as (plugin: unknown) => PromiseLike<{ dispose(): unknown }>)(SessionQuery)) // its config type is mandatory in this composition; the default config applies

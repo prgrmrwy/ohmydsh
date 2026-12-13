@@ -1,12 +1,14 @@
 /** Official AgentLoop cancellation persisted to JSONL and read by a fresh sessionQuery. */
 import { Context } from '@deepseek-ai/cordis'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Query from '@deepseek-ai/dsh-session-query'
 import Agents from '@deepseek-ai/dsh-agent'
 import Llm, { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Loop from '@deepseek-ai/dsh-agent-loop'
@@ -31,11 +33,12 @@ it.each(['user', 'parent', 'disposed'] as const)('official aborted %s survives p
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   try {
-    await writer.plugin(Sessions)
+    await writer.plugin(SessionStore)
     await writer.plugin(Persistence, { root })
+    await writer.plugin(SessionData)
     await writer.plugin(Query)
     for (const plugin of [Agents, Llm, Tools, Prompt, Projections]) await writer.plugin(plugin)
-    await writer.plugin(NativeToolExecutor)
+    await writer.plugin(NativeToolRegistry)
     writer.llm.registerAdapter(['fake'], new class extends LlmAdapter {
       override async *stream() {
         started.resolve()
@@ -43,7 +46,7 @@ it.each(['user', 'parent', 'disposed'] as const)('official aborted %s survives p
         yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
       }
     }())
-    await writer.plugin(Loop, { agents: [], maxParallelToolCalls: 1 })
+    await writer.plugin(Loop, { agents: null, maxParallelToolCalls: 1 })
     // DSH 0.2.1 subagent runtime injects workingDirectory (which injects fs).
     await writer.plugin(FsLocal, { cwd: realpathSync(tmpdir()) }); await writer.plugin(WorkingDirectory, { defaultDirectory: realpathSync(tmpdir()) })
     await writer.plugin(Subagents)
@@ -61,7 +64,7 @@ it.each(['user', 'parent', 'disposed'] as const)('official aborted %s survives p
     const parent = await writer.agentLoop.create(SessionId(mainId), { provider: 'fake', model: 'text' })
     const submitted = await writer.subagents.startActivation({
       provider: 'spawn', label: 'cancel-child', childId: SessionId(childSessionId),
-      request: { parent, prompt: [{ type: 'text', text: 'A' }] }, signal: new AbortController().signal, delivery: 'parent',
+      parent, prompt: [{ type: 'text', text: 'A' }], signal: new AbortController().signal, delivery: 'parent',
     })
     await started.promise
     await world.durable.bindQueued({ deliveryId: a.record.deliveryId, ...correlation, executionId: 'exec-A', inboxMessageId: submitted.messageId, queuedAt: 1004 } as never)
@@ -80,8 +83,10 @@ it.each(['user', 'parent', 'disposed'] as const)('official aborted %s survives p
     })).toEqual({ deliveryId: a.record.deliveryId, executionId: 'exec-A', turnId: `${childSessionId}#${turn}`, state: 'interrupted' })
     await writer.fiber.dispose()
 
-    await reader.plugin(Sessions)
+    await reader.plugin(SessionStore)
     await reader.plugin(Persistence, { root })
+    await reader.plugin(SessionData)
+    await reader.plugin(Projections)
     await reader.plugin(Query)
     const observed = await reader.sessionQuery.observeSession(SessionId(childSessionId), { projectionMode: 'none' })
     try {

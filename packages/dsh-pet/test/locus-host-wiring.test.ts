@@ -7,10 +7,9 @@ import path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installNativeTools } from './support/native-tools.js'
 import { runTool } from './support/tool-call.js'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as petPlugin from '../src/index.js'
@@ -50,9 +49,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
   const ctx = new Context()
   hosts.push(ctx)
   await ctx.plugin(Storage)
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await installNativeTools(ctx)
   // AgentLoop mints its agent scopes from an injected runtime context. A scope
   // minted under a bare test root has no declared tools API in Cordis.
   let agentFactoryContext!: Context
@@ -79,7 +76,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     agents.set(id, agent)
     return agent
   }
-  for (const name of new Set([...LOCUS_SAFE_TOOL_NAMES, ...LOCUS_FULL_ACCESS_TOOL_NAMES, 'write', 'edit', ...LOCUS_DELEGATION_DENYLIST, 'collab_status'])) {
+  for (const name of new Set([...LOCUS_SAFE_TOOL_NAMES, ...LOCUS_FULL_ACCESS_TOOL_NAMES, 'write', 'edit', 'apply_patch', ...LOCUS_DELEGATION_DENYLIST, 'collab_status'])) {
     ctx.tools.register(defineTool({
       name, description: 'Host composition probe', parameters: {},
       output: { schema: { type: 'boolean' }, render: () => [] }, execute: async () => true,
@@ -367,28 +364,34 @@ describe('actual Host three-tier assembly', () => {
 
   it('cold-restores a locked main with its own tools, preserving collab and ordinary sessions', async () => {
     const h = await host()
-    const before = h.ctx.tools.schemas(h.ordinary).map(tool => tool.name)
+    const before = h.ctx.tools.getAll(h.ordinary).map(tool => tool.name)
     await h.ctx.serial(scopeTarget(h.main, h.main), 'agent/created', { agent: h.main, source: 'resume' } as never)
-    const names = h.ctx.tools.schemas(h.main).map(tool => tool.name)
+    const names = h.ctx.tools.getAll(h.main).map(tool => tool.name)
     expect(names).toEqual(expect.arrayContaining(['locus_note', 'locus_reply_child', 'collab_status']))
-    for (const name of ['bash', 'write', 'edit', ...LOCUS_DELEGATION_DENYLIST]) expect(names).not.toContain(name)
+    for (const name of ['bash', 'write', 'edit', 'apply_patch', ...LOCUS_DELEGATION_DENYLIST]) expect(names).not.toContain(name)
     expect(h.main.session.snapshotEvents()).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'sandbox/mode', data: { mode: 'read-only' } }),
       expect.objectContaining({ type: 'approval/policy', data: { policy: 'never' } }),
     ]))
     await h.ctx.serial(scopeTarget(h.ordinary, h.ordinary), 'agent/created', { agent: h.ordinary, source: 'resume' } as never)
-    expect(h.ctx.tools.schemas(h.ordinary).map(tool => tool.name)).toEqual(before)
+    expect(h.ctx.tools.getAll(h.ordinary).map(tool => tool.name)).toEqual(before)
     expect(h.ordinary.session.snapshotEvents()).toEqual([])
     expect(h.ordinary.session.header.agentPreset).toBe('standard')
-    expect(before).toEqual(expect.arrayContaining(['bash', 'write', 'edit', ...LOCUS_DELEGATION_DENYLIST]))
+    expect(before).toEqual(expect.arrayContaining(['bash', 'write', 'edit', 'apply_patch', ...LOCUS_DELEGATION_DENYLIST]))
     expect(before).not.toContain('locus_note')
+    expect(before).not.toContain('interrupt_agent')
+    h.ctx.tools.register(defineTool({
+      name: 'interrupt_agent', description: 'Late registration probe', parameters: {},
+      output: { schema: { type: 'boolean' }, render: () => [] }, execute: async () => true,
+    }))
+    expect(h.ctx.tools.getAll(h.ordinary).map(tool => tool.name)).toContain('interrupt_agent')
+    expect(h.ctx.tools.getAll(h.main).map(tool => tool.name)).not.toContain('interrupt_agent')
   })
 
   it('插件挂入自有作用域的委派工具在执行时被拒: refuses Agent Team tools mounted in its own scope', async () => {
     const h = await host()
-    // The official Team plugin makes every ordinary root a Lead and registers
-    // its tools into that agent's OWN scope, which tools.restrict cannot hide.
-    const team = ['spawn_teammate', 'team_task_create']
+    // An own registration stays visible even when inherited tools are restricted.
+    const team = ['interrupt_agent', 'team_task_create', 'apply_patch']
     const ran: string[] = []
     for (const name of team) {
       h.main.ctx.tools.register(defineTool({
@@ -397,7 +400,7 @@ describe('actual Host three-tier assembly', () => {
       }))
     }
     await h.ctx.serial(scopeTarget(h.main, h.main), 'agent/created', { agent: h.main, source: 'resume' } as never)
-    expect(h.ctx.tools.schemas(h.main).map(tool => tool.name)).toEqual(expect.arrayContaining(team))
+    expect(h.ctx.tools.getAll(h.main).map(tool => tool.name)).toEqual(expect.arrayContaining(team))
     for (const name of team) expect(await h.execute(h.main, name)).toMatchObject({ isError: true })
     expect(ran).toEqual([])
     expect(await h.execute(h.main, 'collab_status')).not.toMatchObject({ isError: true })
@@ -437,7 +440,7 @@ describe('actual Host three-tier assembly', () => {
     await h.ctx.serial(scopeTarget(restored, restored), 'agent/created', { agent: restored, source: 'resume' } as never)
     // The resumed child is served only after its surface read back as the
     // reviewed safe set: write/edit/delegation/collab globals stay hidden.
-    const resumedNames = h.ctx.tools.schemas(restored).map(tool => tool.name)
+    const resumedNames = h.ctx.tools.getAll(restored).map(tool => tool.name)
     expect(attestLocusComposition(resumedNames, 'safe')).toMatchObject({ ok: true, leaks: [] })
     for (const hidden of ['write', 'edit', 'subagent', 'workflow', 'collab_status', 'bash', 'skill']) expect(resumedNames).not.toContain(hidden)
     await check(restored)

@@ -1,11 +1,13 @@
 import { Context } from '@deepseek-ai/cordis'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Query from '@deepseek-ai/dsh-session-query'
 import Agents from '@deepseek-ai/dsh-agent'
 import Llm, { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Loop from '@deepseek-ai/dsh-agent-loop'
@@ -40,11 +42,12 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
   let childDelivery: ReturnType<typeof createLocusChildDelivery> | undefined
   let turns: ReturnType<typeof createLocusTurnObserver> | undefined
   try {
-    await ctx.plugin(Sessions)
+    await ctx.plugin(SessionStore)
     await ctx.plugin(Persistence, { root })
+    await ctx.plugin(SessionData)
     await ctx.plugin(Query)
     for (const plugin of [Agents, Llm, Tools, Prompt, Projections]) await ctx.plugin(plugin)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     let requests = 0
     ctx.llm.registerAdapter(['fake'], new class extends LlmAdapter {
       override async *stream() {
@@ -55,7 +58,7 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
         yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
       }
     }())
-    await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 })
+    await ctx.plugin(Loop, { agents: null, maxParallelToolCalls: 1 })
     // DSH 0.2.1 subagent runtime injects workingDirectory (which injects fs).
     await ctx.plugin(FsLocal, { cwd: realpathSync(tmpdir()) }); await ctx.plugin(WorkingDirectory, { defaultDirectory: realpathSync(tmpdir()) })
     await ctx.plugin(Subagents)
@@ -93,7 +96,7 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
     await world.durable.claimCurrentDelivery({ ...correlation, now: 1002 })
     // First creation (D16): publish the row active on the current trigger, then commit once bound.
     await world.durable.publishFirstDelivery({ locusId: initial.locusId, sessionId: childId, revision: initial.revision, deliveryId: a.record.deliveryId, executionId: 'execution-A', now: 1002 })
-    const start = await ctx.subagents.startActivation({ provider: 'spawn', label: 'queue-child', childId: SessionId(childId), request: { parent, prompt: [{ type: 'text', text: 'A' }] }, signal: new AbortController().signal, delivery: 'parent' })
+    const start = await ctx.subagents.startActivation({ provider: 'spawn', label: 'queue-child', childId: SessionId(childId), parent, prompt: [{ type: 'text', text: 'A' }], signal: new AbortController().signal, delivery: 'parent' })
     await world.durable.bindQueued({ deliveryId: a.record.deliveryId, ...correlation, executionId: 'execution-A', inboxMessageId: start.messageId, queuedAt: 1003 })
     await world.durable.commitFirstDelivery({ executionId: 'execution-A', now: 1003 })
     turns.deliveryAvailable!({ childSessionId: childId, messageId: start.messageId })
@@ -114,7 +117,7 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
     releaseStep.resolve()
     await replyStarted.promise
     expect(turns.currentCapabilityForChild!(childId)).toMatchObject({ deliveryId: a.record.deliveryId })
-    const parentClaim = claims.find(value => value.sourceKind === 'agent-message')!
+    const parentClaim = claims.find(value => value.sourceKind === 'agent-message' && value.messageId !== start.messageId)!
     expect(parentClaim.turn).toBe(claims.find(value => value.messageId === start.messageId)!.turn)
     expect(await controller.handleAdmission({ kind: 'accepted', authorization: 'authorized', needsInitialization: false, message: { kind: 'message', messageId: 'B', endpoint: row.endpoint, text: 'B', senderOpenId: 'owner', chatType: 'group', replyTarget: { ...row.endpoint, messageId: 'B' } } })).toMatchObject({ kind: 'accepted', executionId: '' })
     expect(world.durable.findDeliveryByMessageId('B')).toMatchObject({ status: 'accepted' })

@@ -15,9 +15,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { installNativeTools } from './support/native-tools.js'
 import { createLocusMediaPort, type LarkCliRunner } from '../src/host/channel/media.js'
 import { LOCUS_MESSAGE_DESCRIPTION, PET_LOCUS_MESSAGE_TOOL } from '../src/host/locus-message-tool.js'
 import { attestLocusComposition, LOCUS_CALLER_BOUND_TOOLS, LOCUS_SAFE_TOOL_NAMES } from '../src/host/locus/composition.js'
@@ -58,14 +56,12 @@ afterEach(async () => {
 
 async function hostContext(): Promise<Context> {
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await installNativeTools(ctx)
   return ctx
 }
 
-const visible = (ctx: Context, scope: unknown): string[] =>
-  (ctx.tools as unknown as { schemas(scope?: unknown): { name: string }[] }).schemas(scope).map(schema => schema.name)
+const visible = (ctx: Context, scope: object): string[] =>
+  ctx.tools.getAll(scope).map(schema => schema.name)
 
 function resolvedRow(chatId: string) {
   const row = { endpoint: { chatId }, locusId: 'locus-message-1', sessionId: CHILD, state: 'active' as const, accessMode: 'read-only' as const }
@@ -141,8 +137,7 @@ describe('pet_locus_message in the real tool runtime', () => {
     const { deps } = await messageDeps()
     await install(createScope(ctx, withTool).ctx, harness.repository, { locusHistory: history as never, locusMessage: deps as never })
     await install(createScope(ctx, without).ctx, harness.repository, { locusHistory: history as never })
-    const describe = (scope: never): string => (ctx.tools as unknown as { schemas(scope?: unknown): { name: string; description?: string }[] })
-      .schemas(scope).find(schema => schema.name === 'pet_locus_chat_history')?.description ?? ''
+    const describe = (scope: never): string => ctx.tools.getAll(scope).find(schema => schema.name === 'pet_locus_chat_history')?.description ?? ''
     expect(describe(withTool)).toContain(PET_LOCUS_MESSAGE_TOOL)
     expect(describe(without)).toContain('(id om_')
     expect(describe(without)).not.toContain(PET_LOCUS_MESSAGE_TOOL)
@@ -187,7 +182,7 @@ describe('pet_locus_message in the real tool runtime', () => {
       currentDocMessageId: () => undefined,
     })
     await install(createScope(ctx, key).ctx, harness.repository, selected as never)
-    const schemas = (ctx.tools as unknown as { schemas(scope?: unknown): { name: string; description?: string }[] }).schemas(key)
+    const schemas = ctx.tools.getAll(key)
     return {
       names: schemas.map(schema => schema.name),
       historyDescription: schemas.find(schema => schema.name === 'pet_locus_chat_history')?.description ?? '',

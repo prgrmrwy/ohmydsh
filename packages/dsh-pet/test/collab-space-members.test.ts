@@ -6,10 +6,8 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { installNativeTools } from './support/native-tools.js'
 import { runTool } from './support/tool-call.js'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { LocusCollab, type LocusMainRef } from '../src/host/collab/locus-collab.js'
 import { locusSpaceId } from '../src/host/collab/naming.js'
 import { attestLocusComposition, LOCUS_CALLER_BOUND_TOOLS } from '../src/host/locus/composition.js'
@@ -94,9 +92,7 @@ describe('协作空间由工作主会话与 locus 主会话两个普通成员组
 
     // (2) What Pet itself publishes to a child scope contains none.
     const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     const key = { id: 'child-no-collab' } as never
     const scope = createScope(ctx, key)
     await new Promise<void>((resolve, reject) => {
@@ -111,8 +107,7 @@ describe('协作空间由工作主会话与 locus 主会话两个普通成员组
         } catch (error) { reject(error) }
       })
     })
-    const runtime = ctx.tools as unknown as { schemas(scope?: unknown): { name: string }[] }
-    const names = runtime.schemas(key).map(schema => schema.name)
+    const names = ctx.tools.getAll(key).map(schema => schema.name)
     expect(names.some(name => name.startsWith('collab_'))).toBe(false)
 
     // (3) A forged collab_read from the child finds no such tool.

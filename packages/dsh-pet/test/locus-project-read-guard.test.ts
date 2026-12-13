@@ -3,10 +3,9 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installNativeTools } from './support/native-tools.js'
 import { runTool } from './support/tool-call.js'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -51,9 +50,7 @@ describe('Locus canonical project-read guard', () => {
     await symlink(join(outside, 'secret.txt'), join(workspace, 'escape'))
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -104,9 +101,7 @@ describe('Locus canonical project-read guard', () => {
     await writeFile(join(outside, 'secret.txt'), 'secret')
     await symlink(join(petCwd, 'state.txt'), join(project, 'escape'))
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies++ }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -142,9 +137,7 @@ describe('Locus canonical project-read guard', () => {
     await writeFile(join(outside, 'secret.txt'), 'secret')
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -194,9 +187,7 @@ describe('Locus canonical project-read guard', () => {
     await symlink(join(outside, 'secret.txt'), join(workspace, 'escape'))
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -242,9 +233,7 @@ describe('Locus canonical project-read guard', () => {
     await Promise.all([mkdir(workspace), mkdir(outside), mkdir(dshHome)])
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -289,9 +278,7 @@ describe('Locus canonical project-read guard', () => {
     await Promise.all([mkdir(workspace), mkdir(outside), mkdir(dshHome)])
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -344,9 +331,7 @@ describe('Locus canonical project-read guard', () => {
     expect(deniedRoots.some(root => isContainedBy(root, paths.mediaSpoolRoot))).toBe(true)
 
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -388,9 +373,7 @@ describe('Locus canonical project-read guard', () => {
     const denied = join(base, 'runtime')
     await Promise.all([mkdir(project), mkdir(denied)])
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx, {
       childCwd: project,
       parentCwd: base,
@@ -405,9 +388,7 @@ describe('Locus canonical project-read guard', () => {
     const denied = join(base, 'runtime')
     await mkdir(denied)
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx, {
       childCwd: base,
       parentCwd: base,
@@ -425,9 +406,7 @@ describe('Locus canonical project-read guard', () => {
     await mkdir(workspace)
     await ensurePetDirectories(paths) // creates dshHome + Pet state, NOT dshHome/attachments
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     let bodies = 0
     for (const name of ['read', 'read_image', 'glob', 'grep']) ctx.tools.register(probeTool(name, () => { bodies += 1 }))
     const requireFromTools = createRequire(require.resolve('@deepseek-ai/dsh-tools/package.json'))
@@ -466,9 +445,7 @@ describe('Locus canonical project-read guard', () => {
     await ensurePetDirectories(paths)
     await symlink(join(workspace, 'future-store'), join(dshHome, 'attachments'))
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx!, {
       childCwd: workspace,
       parentCwd: workspace,
@@ -485,9 +462,7 @@ describe('Locus canonical project-read guard', () => {
     await Promise.all([mkdir(denied), mkdir(workspace)])
     await symlink(workspace, join(denied, 'escape'))
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx!, {
       childCwd: workspace,
       parentCwd: workspace,
@@ -502,9 +477,7 @@ describe('Locus canonical project-read guard', () => {
     const workspace = join(base, 'project')
     await mkdir(workspace)
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx, {
       childCwd: workspace,
       parentCwd: workspace,
@@ -517,9 +490,7 @@ describe('Locus canonical project-read guard', () => {
     const base = await mkdtemp(join(tmpdir(), 'locus-read-root-'))
     roots.push(base)
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     expect(() => installLocusProjectReadGuard(ctx, {
       childCwd: join(base, 'missing'),
       parentCwd: base,

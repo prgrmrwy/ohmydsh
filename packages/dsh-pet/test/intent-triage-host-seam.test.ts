@@ -11,9 +11,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installNativeTools } from './support/native-tools.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -231,9 +230,7 @@ describe('pet-locus-intent-triage: a misjudgement cannot become a capability', (
 
   it('spec Scenario "误判不产生越权"', async () => {
     ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await installNativeTools(ctx)
     const effects: string[] = []
     for (const name of ['read', 'read_image', 'glob', 'grep', 'web_search', 'write', 'edit', 'bash']) ctx.tools.register(probe(name, () => effects.push(name)))
     // Same scope derivation as the real child: resolve dsh-scope from ToolRuntime's own dependency root.
@@ -248,7 +245,7 @@ describe('pet-locus-intent-triage: a misjudgement cannot become a capability', (
     scope.ctx.tools.restrict(LOCUS_SAFE_TOOL_FILTER)
     // The triage outcomes are the scoped tools: finish (reply / no-reply) and the todo registration.
     for (const name of ['pet_locus_finish', 'pet_locus_track']) scope.ctx.tools.register(probe(name, () => effects.push(name)))
-    const surfaceBefore = ctx.tools.schemas(agent).map(schema => schema.name)
+    const surfaceBefore = ctx.tools.getAll(agent).map(schema => schema.name)
     const call = (name: string, id: string) => runTool(ctx!, { agent, name, callId: id as ToolCallId, arguments: {}, signal: new AbortController().signal })
 
     // GIVEN the child misjudged an information exchange as "do work" and tries to write.
@@ -261,7 +258,7 @@ describe('pet-locus-intent-triage: a misjudgement cannot become a capability', (
     // THEN the write is still refused by the unchanged permission model: the judgement
     // granted nothing, and no write tool was ever reached.
     for (const name of ['write', 'edit', 'bash']) expect((await call(name, `after-${name}`)).isError, name).toBe(true)
-    expect(ctx.tools.schemas(agent).map(schema => schema.name)).toEqual(surfaceBefore)
+    expect(ctx.tools.getAll(agent).map(schema => schema.name)).toEqual(surfaceBefore)
     expect(surfaceBefore).not.toContain('write')
     expect(effects).toEqual(['pet_locus_track', 'pet_locus_finish'])
 

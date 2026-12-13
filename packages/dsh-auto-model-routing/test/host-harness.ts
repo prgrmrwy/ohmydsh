@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Agents, { installModelSelection } from '@deepseek-ai/dsh-agent'
-import Sessions from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import Llm, { LlmAdapter, ToolCallId, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Loop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as plugin from '../src/index.js'
 import { fakeJev, type Reply } from './fake-jev.js'
 
@@ -70,9 +71,9 @@ export async function harness(reply: Reply, options: { reject?: () => boolean; s
   unset: async () => { storedKey = undefined },
  } as never)
  const forks: { dispose(): unknown }[] = []
- for (const p of [Projections, Sessions, Agents, Prompt, Tools, Llm]) forks.push(await ctx.plugin(p))
- forks.push(await ctx.plugin(NativeExecutor)) // 0.2.2: the loop needs a tool executor in the composition
- forks.push(await ctx.plugin(Loop, { agents: [] }))
+ for (const p of [SessionStore, SessionData, Projections, Agents, Prompt, Tools, Llm]) forks.push(await ctx.plugin(p))
+ forks.push(await ctx.plugin(NativeToolRegistry))
+ forks.push(await ctx.plugin(Loop, { agents: null }))
  ctx.llm.registerAdapter(['test','claude','codex'], new Adapter())
  ctx.tools.register(defineTool({ name: 'noop', description: 'Test tool used to make a turn issue several requests', parameters: {}, output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [{ type: 'text', text: 'ok' }] }, execute: async () => ({}) }))
  ctx.provide('subagentModelSelection' as never, { current: () => ({ enabled: true, allowedModels: [
