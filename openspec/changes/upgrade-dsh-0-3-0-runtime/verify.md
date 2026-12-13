@@ -24,6 +24,22 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 同一隔离环境两次构建，第二次无变化。空闲和忙时旁问复用前述步骤，气泡均返回，刷新后两条主消息仍在，无旁问标记。选中主回答，用原生旁问按钮要求返回选中文字，命令请求含选区，气泡与选区相符。用 Chromium 拦截 `/api/commands/execute`，请求由宿主完成后丢弃响应，确认同源 GET 返回 200 且气泡恢复。未登录查询为 401，同一任务换会话 ID 为 `not-found`。该查询依赖宿主认证与会话、任务二元组，未证明对同一 Host 内已知完整二元组的调用者另有隔离。临时禁用构建后命令数为 0、路由 404。恢复后启动清单和命令各一份，路由 200，第二次构建无变化。未合入或上线。
 
+## 旧版补测与证据边界
+
+保留 `e067de2a` 在旧宿主的隔离候选，按用户决定暂不上线。新浏览器重新打开合成会话，标题旁只有一个复制按钮，实际读回的剪贴板与完整 ID 相等。提供方图标、宽度、侧栏、Pet 挂载标记存在。依次切换 Magpie、订阅、侧边卡片、出口守卫、系统时钟、自动模型路由、驾驶舱、记忆、模型，内容变化且未显示加载错误。临时回环 HTTP 与 WebSocket 服务返回固定标记。代理、服务发现、Service Worker、Pet status 与 Memex eval/status 三组请求分别为匿名 401、已认证错误 Origin 403、同源 200。第四组单独保留认证和正确 Origin，仅省略 Sec-Fetch-Site。代理、服务发现与 Service Worker 返回 403，Pet 与 Memex 返回 200。WS 前两组拒绝，第三组成功收到标记。
+
+对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。尚缺跨重启执行、真实双路缓存计数等，1.4 保持打开。
+
+## 裸 0.3.0-rc.1 与单插件探针
+
+不更改仓库运行体。独立安装 node-linux-x64 24.22.3 和 @deepseek-ai/dsh 0.3.0-rc.1，使用独立 HOME、DSH_HOME、工作目录、模拟密钥和回环 DeepSeek Messages 流服务。Cordis 4.2.0，agent-loop、session-store、agent-team、subagent、tool-registry-native 都是 0.3.0-rc.1。用 `dsh web --host 127.0.0.1 --port 0 --no-open` 启动，匿名 401，打印的认证入口可打开。选临时目录发送普通消息，首请求收到 33 个工具，含 apply_patch，无 spawn_teammate。返回本地 read 调用，第二次模型请求包含临时文件标记，页面完成 1 轮 2 步，SIGTERM 后进程退出码 0。模型端使用 Messages SSE，误用 Chat Completions 事件时得到 MALFORMED_RESPONSE。随后仅加装 btw 1.4.7，命令一份、查询 200、气泡收到模型回答，同样的 read 未带回文件标记。未使用真实模型账号验证此组合。
+
+独立 Context 挂载官方 session-store、JSONL、session-data-persisted、projection、query、agent、LLM、system-prompt、tools、native registry、agent-loop（agents 为 null）、fs-local、working-directory、subagent 和 in-process spawn。用可阻塞适配器创建同父 A 与 B。A 自然退出，保持 B 运行，用 `subagents.prompt` 的 queue 模式冷唤醒 A，再调用旧 A 的 dispose，确认新 A 存活。目录的 `parentId`、头的 `parentSession`、本地 start 的 `parentSessionId` 一致，origin 为 subagent，rootOf 返回原父对象。A 在第 2 轮已认领冷唤醒的用户消息。阻塞模型流时再次 queue，放行前未认领追问，放行后第 3 轮认领追问，来源 user，rpcId、messageId 与请求和回执匹配。观察精确新对象被 disposed、相同 runId 的正常 end、注册表不再有 A、B 仍为原对象。另一轮以父身份 interrupt，在放开阻塞 450 ms 后目标仍驻留、后续消息尚未认领，B 未变。该观测无法推断永久驻留或空闲释放失败。
+
+冷恢复回执没有当前释放句柄。不能用中断或旧句柄代替退出证明。访问模式变更时，若冷恢复实例仍驻留且无法证明可安全单独释放，返回 LOCUS_BUSY，保留绑定与修订号。具备已核实的当次句柄时按设计单独释放。无论主动还是自然退出，均须阻止并发唤醒并在 CAS 前重新确认目标已退出。主动释放要求、并发再唤醒与撤权路径尚未在 Pet 内验证，2.2 未通过。
+
+在独立 Cordis Context 加载官方 `dsh-tool-subagent/model-selection-settings`，确认没有 current 方法。allowedRoutes 禁用返回 undefined，启用单项返回独立副本，启用空列表及重复项均抛 INVALID_MODEL_SELECTION_SETTINGS。AUTO 插件接线与重试撤权仍待验证。
+
 ## 复跑步骤与未覆盖场景
 
 旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
