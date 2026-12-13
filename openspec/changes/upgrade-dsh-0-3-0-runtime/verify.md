@@ -42,7 +42,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 中断对照使用同一套阻塞模型。在有追问组，450 ms 后 nextTurn 中仅有原追问回执 ID，nextStep 为空。再排入一条新的用户消息，第 3 轮先认领原追问，第 4 轮再认领新消息，原冷恢复对象随后退出。无追问组在第 2 轮阻塞时中断，放开模型流后确认该对象 disposed、注册表无 A、对应 runId 的 end 为 aborted。两组均确认 B 对象未变。新输入仅用于观察队列，不能作为生产释放手段。
 
-冷恢复回执没有当前释放句柄。不能用中断或旧句柄代替退出证明。访问模式变更时，若冷恢复实例仍驻留且无法证明可安全单独释放，返回 LOCUS_BUSY，保留绑定与修订号。具备已核实的当次句柄时按设计单独释放。无论主动还是自然退出，均须阻止并发唤醒并在 CAS 前重新确认目标已退出。主动释放要求、并发再唤醒与撤权路径尚未在 Pet 内验证，2.2 未通过。
+冷恢复回执没有当前释放句柄。不能用中断或旧句柄代替退出证明。访问模式变更时，若冷恢复实例仍驻留且无法证明可安全单独释放，返回 LOCUS_BUSY，保留绑定与修订号。具备已核实的当次句柄时按设计单独释放。无论主动还是自然退出，均须阻止并发唤醒并在 CAS 前重新确认目标已退出。裸宿主的释放接口与限制见下文 2.2。Pet 内的单实例释放、并发再唤醒与 CAS 留给 3.7，AUTO 完整接线与重试撤权留给 3.5。
 
 在独立 Cordis Context 加载官方 `dsh-tool-subagent/model-selection-settings`，确认没有 current 方法。allowedRoutes 禁用返回 undefined，启用单项返回独立副本，启用空列表及重复项均抛 INVALID_MODEL_SELECTION_SETTINGS。AUTO 插件接线与重试撤权仍待验证。
 
@@ -79,6 +79,13 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
 - Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
 
+## 0.3 身份、单实例释放与请求时序（2.2）
+
+- 复用上述 0.3 队列组合。A 首次完成并销毁后，保持 B 阻塞，再冷恢复 A。两者 rootOf 都是同一个父对象。用已销毁的旧 A 和复用当前 A 的 id、session 的普通对象分别查询，都返回 UNAUTHORIZED。来源、直接父和本次登记仍需独立核验。
+- 另起一组，阻塞 B 后新建 A。核实父对象、树根、local、parentSessionId 和 start 对象后，调用 A 本次 activation 的 dispose 并放行模拟流。A 同一 runId 的 end 为 aborted，收到精确对象的 disposed 且注册表已无 A，B 对象不变并可完成。这仅测释放接口。访问变更不得主动结束忙碌轮次。上文冷恢复没有新的释放句柄，旧句柄无效，仍存活且无法单独释放时按设计返回 LOCUS_BUSY。实际 Pet 并发唤醒、退出后再查与 CAS 另验。
+- 目标 AgentLoop 配模拟适配器，主会话以 medium 开始。在 agent/pre-step 仅用 model.select 改为 high，当前选择变成 high，首个 agent/request 和适配器仍为 medium。同时改写本步 modelSelection 后两处均为 high。迁移须保留本步更新。
+- 子会话使用真实 allowedRoutes 读取初始许可，在 agent/request 调用现有 validatePolicyRoute。脚本适配器首调用返回暂时错误，agent/request-error 要求重试。正常组两次均通过第 1 轮第 1 步检查并调用适配器。分别模拟降低上限、移除目录项、替换实时许可，三组第二次检查均拒绝，适配器各只调用一次。另以不含该模型的 captured 列表起步，首次就拒绝，调用数为零。目录、许可变更与重试策略是探针注入，未挂载完整 AUTO。
+
 ## 旧版准入、技能和离线副本
 
 - Memex 用 `npm -w packages/dsh-memex test -- test/{eval-memex-tools-runtime,eval-judge-runtime,acceptance}.test.ts`，47/47。脚本模型验证 AgentLoop 的记忆调用和裁判首请求，另用真实 0.4.1 内核读取临时库并拒绝未绑定范围。使用 npm --prefix 会改变子进程 npm root -g，导致内核定位失败。独立临时 HOME 和 DSH_HOME 挂载旧版 skill、commands 并调用编译后的 dsh-openspec.apply（关闭更新检查，开启全部工作流），列出七项，propose、apply-change、archive-change 各一份且可读。只扫描文件目录找不到动态技能。
@@ -91,8 +98,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 任务 1.4 的旧版适用项已按上文分层复跑。仅旁问 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
 
-- AUTO 的 policy-host.integration 中首个子请求到达模拟适配器，降低推理上限或使模型目录不可用后，同一步的重试都被拒绝。Memex 的 eval-judge-runtime 中正常首请求调用一次适配器，额外完整章节、错误身份均在调用前拒绝。judge-gate 对出现的时钟、上下文和目录做校验，未要求每段都出现。目标侧请求时序与身份仍待 2.2 验证。
-- locus-access-mode 用模拟 drain 验证仅收到 A，B 的存活、驻留与记录保持不变。实际旧宿主验证了忙时拒绝和自然退出后降级。目标侧主动释放仍属 2.2，两个 preset、绑定会话的工具执行及 PTC 嵌套调用属 3.8。旧版 PTC 对照止于解析。旧版恢复验证使用 JSONL，未启用可选会话 SQLite。升级写入及数据库分别恢复属 4.3。
+- AUTO 的 policy-host.integration 中首个子请求到达模拟适配器，降低推理上限或使模型目录不可用后，同一步的重试都被拒绝。Memex 的 eval-judge-runtime 中正常首请求调用一次适配器，额外完整章节、错误身份均在调用前拒绝。judge-gate 对出现的时钟、上下文和目录做校验，未要求每段都出现。目标侧请求时序与身份见 2.2 探针，完整插件仍需复测。
+- locus-access-mode 用模拟 drain 验证仅收到 A，B 的存活、驻留与记录保持不变。实际旧宿主验证了忙时拒绝和自然退出后降级。目标侧释放限制见 2.2，两个 preset、绑定会话的工具执行及 PTC 嵌套调用属 3.8。旧版 PTC 对照止于解析。旧版恢复验证使用 JSONL，未启用可选会话 SQLite。升级写入及数据库分别恢复属 4.3。
 
 使用隔离 home、临时仓库、合成会话和测试凭据。每波记实际启动包和版本、客户端加载来源、操作结果和旧版差异，首次异常停止增加插件。
 
