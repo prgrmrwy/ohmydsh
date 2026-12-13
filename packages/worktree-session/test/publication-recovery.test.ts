@@ -9,10 +9,12 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../src/index.js'
 import { bindSource, startOperation } from '../src/host/operation.js'
 import { activeBindingContext } from '../src/host/context.js'
@@ -51,12 +53,13 @@ async function harness(): Promise<{ ctx: Context; adapter: ScriptedAdapter }> {
   const ctx = new Context(); contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionData)
   await ctx.plugin(SystemPrompt, { persona: '' })
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor) // 0.2.2 loads no tool executor by default
-  await ctx.plugin(SessionProjection) // AgentRegistry injects it (0.2.2); load first so `agents` is ready
+  await ctx.plugin(NativeToolRegistry)
+  await ctx.plugin(SessionProjection)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, { agents: null })
   const adapter = new ScriptedAdapter()
   ctx.llm.registerAdapter(['scripted'], adapter)
   const stubs = ctx as unknown as Record<string, unknown>

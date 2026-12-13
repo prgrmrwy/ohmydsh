@@ -11,10 +11,12 @@ import LlmRuntime, {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import SessionProjection from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { contentToolFixture, executeToolCall } from './support/tool-fixture.js'
 import { activeBindingContext, cleanedBindingContext, installContext } from '../src/host/context.js'
 import { installSubagentInheritance, rememberBind } from '../src/host/policy.js'
@@ -81,15 +83,15 @@ async function harness(responses: number): Promise<{ ctx: Context; adapter: Scri
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionData)
   await ctx.plugin(SystemPrompt, { persona: '' })
   await ctx.plugin(ToolRuntime)
-  // 0.2.2 loads no tool executor by default; dispatch needs the native one.
-  await ctx.plugin(NativeToolExecutor)
-  // AgentRegistry injects `sessionProjections` (0.2.2): without it ready first,
+  await ctx.plugin(NativeToolRegistry)
+  // AgentRegistry injects `sessionProjections`: without it ready first,
   // `agents` is not yet published when `agents.create` runs ("no agent factory registered").
   await ctx.plugin(SessionProjection)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, { agents: null })
   const adapter = new ScriptedAdapter(Array.from({ length: responses }, (_, index) => textResponse(`reply-${index + 1}`)))
   ctx.llm.registerAdapter(['scripted'], adapter)
   return { ctx, adapter }
@@ -187,7 +189,10 @@ describe('Worktree Session AgentLoop runtime-context projection', () => {
 
     await step(agent, 'after compaction')
     expect(runtimeContextEvents(agent)).toHaveLength(2)
-    expect(eventText(runtimeContextEvents(agent)[1]!)).toBe(eventText(first))
+    // DSH 0.3 changes the reminder preamble on recovery. Compare the plugin's full binding.
+    const binding = activeBindingContext(record)
+    expect(eventText(first)).toContain(binding)
+    expect(eventText(runtimeContextEvents(agent)[1]!)).toContain(binding)
 
     await step(agent, 'same context after recovery')
     expect(runtimeContextEvents(agent)).toHaveLength(2)
