@@ -31,6 +31,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 对照测试可从对应包用 Vitest 按文件名重跑。AUTO 的 policy-host.integration 76 项、Memex 的 eval-judge-runtime 20 项、Collab 的 integration 18 项、Worktree 的 guard 16 项和 source-binding 9 项通过。Pet 的 breaking-cutover 证明答疑群与普通群共用 Locus，老 QA mock 不能证明生产排队。locus-official-queue-turn 已验证忙时用户消息下一轮和精确 ID，locus-startup-official-cold-read 仅证明重新读取，locus-access-mode 与 locus-management 用模拟对象检查目标隔离及缓存命中。下列补测覆盖共用端口与缓存，尚未贯通两个群入口和访问模式变更，1.4 保持打开。
 
 - 以 locus-child-preset-runtime 的旧版插件组合、Pet 子会话适配器和记录请求的假模型启动独立 Node 进程，建父子并完成首轮后退出。第二个进程复用相同临时 JSONL 目录，resume 原父，向原子会话排入用户消息，阻塞模型流再追加追问。放行前只认领一条，放行后第 2、3 轮的两条 user 认领 ID 分别匹配回执，恢复的 locus-child 请求带首轮内容，无父级结算通知。这里直接调用共用投递端口，未接外部群聊。
+- 旧版访问模式补测沿用上述组合，两个入口各用一个适配器。接入 Pet 的访问变更函数和实际存活、轮次、收件箱检查，用 locus-access-mode 的 FakeRepository 模拟历史写权限行，运行中的工具仍限定为 safe。默认开关拒绝授予完全访问（INVALID_REQUEST），保留该开关测试降为只读。在首进程和从独立首轮日志重启的进程中分别冷唤醒 A，阻塞 A 和兄弟 B，再给 A 排入追问。A 忙且有待处理输入时返回 LOCUS_BUSY，修订号仍为 3，未调用 CAS。让 A 处理完并自然退出后再降级，进入 CAS 时 A 已不存在，B 仍为原对象。只写一次，A 修订号变为 4，B 的行未变。没有覆盖活跃实例的主动释放或真实数据库竞争。
 - 用旧版官方 SQLite 内存库、持久投影缓存与 zstd JSONL 写一条手动标题事件，移除 live session。提取 Pet 的 peek 函数交给编译后的 createLocusSessionDescriber，对照 inspect 和完整日志 decodeStoredLog 调用数。原缓存、仅将缓存 formatVersion 减一模拟前代，均取到标题且两项计数均为 0。只改变缓存 createdAt 使生命周期失配，两项各为 1，正文恢复相同标题。计数不含头部解压。
 
 ## 裸 0.3.0-rc.1 与单插件探针
@@ -38,6 +39,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 不更改仓库运行体。独立安装 node-linux-x64 24.22.3 和 @deepseek-ai/dsh 0.3.0-rc.1，使用独立 HOME、DSH_HOME、工作目录、模拟密钥和回环 DeepSeek Messages 流服务。Cordis 4.2.0，agent-loop、session-store、agent-team、subagent、tool-registry-native 都是 0.3.0-rc.1。用 `dsh web --host 127.0.0.1 --port 0 --no-open` 启动，匿名 401，打印的认证入口可打开。选临时目录发送普通消息，首请求收到 33 个工具，含 apply_patch，无 spawn_teammate。返回本地 read 调用，第二次模型请求包含临时文件标记，页面完成 1 轮 2 步，SIGTERM 后进程退出码 0。模型端使用 Messages SSE，误用 Chat Completions 事件时得到 MALFORMED_RESPONSE。随后仅加装 btw 1.4.7，命令一份、查询 200、气泡收到模型回答，同样的 read 未带回文件标记。未使用真实模型账号验证此组合。
 
 独立 Context 挂载官方 session-store、JSONL、session-data-persisted、projection、query、agent、LLM、system-prompt、tools、native registry、agent-loop（agents 为 null）、fs-local、working-directory、subagent 和 in-process spawn。用可阻塞适配器创建同父 A 与 B。A 自然退出，保持 B 运行，用 `subagents.prompt` 的 queue 模式冷唤醒 A，再调用旧 A 的 dispose，确认新 A 存活。目录的 `parentId`、头的 `parentSession`、本地 start 的 `parentSessionId` 一致，origin 为 subagent，rootOf 返回原父对象。A 在第 2 轮已认领冷唤醒的用户消息。阻塞模型流时再次 queue，放行前未认领追问，放行后第 3 轮认领追问，来源 user，rpcId、messageId 与请求和回执匹配。观察精确新对象被 disposed、相同 runId 的正常 end、注册表不再有 A、B 仍为原对象。另一轮以父身份 interrupt，在放开阻塞 450 ms 后目标仍驻留、后续消息尚未认领，B 未变。该观测无法推断永久驻留或空闲释放失败。
+
+中断对照使用同一套阻塞模型。在有追问组，450 ms 后 nextTurn 中仅有原追问回执 ID，nextStep 为空。再排入一条新的用户消息，第 3 轮先认领原追问，第 4 轮再认领新消息，原冷恢复对象随后退出。无追问组在第 2 轮阻塞时中断，放开模型流后确认该对象 disposed、注册表无 A、对应 runId 的 end 为 aborted。两组均确认 B 对象未变。新输入仅用于观察队列，不能作为生产释放手段。
 
 冷恢复回执没有当前释放句柄。不能用中断或旧句柄代替退出证明。访问模式变更时，若冷恢复实例仍驻留且无法证明可安全单独释放，返回 LOCUS_BUSY，保留绑定与修订号。具备已核实的当次句柄时按设计单独释放。无论主动还是自然退出，均须阻止并发唤醒并在 CAS 前重新确认目标已退出。主动释放要求、并发再唤醒与撤权路径尚未在 Pet 内验证，2.2 未通过。
 
