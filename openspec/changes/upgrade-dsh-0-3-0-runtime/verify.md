@@ -74,6 +74,11 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 旧版 Pet 的 locus-project-read-guard、locus-child-preset-runtime 共 19/19。另用两版官方 workingDirectory.set 把合成会话切到原目录内的子目录。保持 header.cwd 不变，分别对官方 glob、grep 省略 path，截获 subprocess.spawn 参数后停止。两版本地调用的 cwd 都是子目录。Pet 的 project-read-guard.ts 只读 header.cwd，与实际工具选择目录的依据不同。迁移时必须证明默认目录仍在授权范围内，无法证明时拒绝。本探针未测试远端执行或实际读取文件。
 - 直接收集执行器所用 tool-subagent-control 的注册项，在真实父子实例上调用工具定义。旧版提供 list_agents、send_message、interrupt_agent，自中断返回 UNAUTHORIZED，父用 agent_id 中断阻塞的子会话，观察到 aborted。0.3 显式 interrupt=true 时另有 wait_agent，兄弟按名称中断 A 返回 UNAUTHORIZED，父用 agent 参数传 A 的名称后收到 accepted，放开模型流后匹配到 A 的 aborted 和销毁，B 实例未变。interrupt=false 时仅移除 interrupt_agent。该开关需与部署组合中的其他工具注册一起核验，尚未挂载完整执行器 preset。
 
+## 旧版入口与重载补测
+
+- Chromium 重新打开 Magpie 设置，重载前后各一个同名入口，对话框都包含线路、生图、用量、模型和复制相关文案。宽度、侧栏与 Pet 各一个挂载标记，提供方图标均为三个。分别打开右侧边栏，筛选可见的「文档/资料」入口，首次和重载后各一个，点击后能看到当前会话、链接、制品及空状态。隐藏的工作台卡片不计为可见入口。没有提交设置或复制凭据。路由、目录映射和推理档位以 Magpie 的 catalog-mapping、catalog-sync、default-effort、owner-routes、owner-catalog-mapping、provider-order 六套测试对照，29/29 通过，未发起真实推理。
+- Pet 补跑 breaking-cutover、locus-migrated-qa、locus-host-wiring、locus-delivery、locus-delivery-accept-v20、locus-first-delivery-publication-sqlite、locus-official-queue-turn、locus-startup-official-cold-read，61/61 通过。迁移夹具首次及重启后都找回原问答群，分别用问答群和普通群 ID 调用 ensureEntry，均复用同一主会话，只有一个活跃配对，建群计数为零。旧 QA 入口归并和官方队列的忙时、冷读结果分层验证，未向外部群投递。
+
 ## 复跑步骤与未覆盖场景
 
 旁问历史与工具守卫的旧版结果见上。任务 1.4 在切换 DSH 之前补齐其余旧版适用项。仅 1.4.7 有结果查询与划选，0.3 才有 Peer、侧会话及新计费回退，这些只在对应版本验证。
