@@ -7,7 +7,7 @@ import { confinePath, firstPathOf } from './containment.js'
 
 /** Exact audited argument contracts for the pinned DSH tool surface. */
 export interface ToolContract {
-  kind: 'bash' | 'paths' | 'search' | 'delegation' | 'maintenance' | 'non-local' | 'inquiry'
+  kind: 'bash' | 'paths' | 'patch' | 'search' | 'delegation' | 'maintenance' | 'non-local' | 'inquiry'
   pathFields: readonly string[]
   requiredAbsolute: boolean
 }
@@ -22,6 +22,10 @@ export const TOOL_CONTRACTS: Readonly<Record<string, ToolContract>> = Object.fre
   read_image: { kind: 'paths', pathFields: ['file_path'], requiredAbsolute: true },
   edit: { kind: 'paths', pathFields: ['file_path'], requiredAbsolute: true },
   write: { kind: 'paths', pathFields: ['file_path'], requiredAbsolute: true },
+  // dsh-tool-fs apply_patch: the only argument `input` is Codex patch text whose
+  // file headers carry Session-cwd-relative paths. Targets are extracted by
+  // patchTargetsOf and must all be absolute paths inside the managed root.
+  apply_patch: { kind: 'patch', pathFields: ['input'], requiredAbsolute: true },
   glob: { kind: 'search', pathFields: ['path'], requiredAbsolute: true },
   grep: { kind: 'search', pathFields: ['path'], requiredAbsolute: true },
   subagent: { kind: 'delegation', pathFields: [], requiredAbsolute: false },
@@ -42,6 +46,31 @@ function firstPathObject(args: unknown): Record<string, unknown> {
   return (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>
 }
 
+/** Codex patch file headers recognised by @deepseek-ai/dsh-fs-patch parsePatch. */
+const PATCH_HEADERS = ['*** Add File: ', '*** Delete File: ', '*** Update File: ', '*** Move to: '] as const
+
+/**
+ * Superset scan of every target an official patch parse could touch. Each line is
+ * trimmed of Unicode White_Space on both ends (the official parser trims at most
+ * that much), so any real header is found; context lines that merely look like a
+ * header are also collected, which can only over-deny. Returns undefined when the
+ * arguments are not the audited `{ input: string }` shape.
+ */
+export function patchTargetsOf(args: unknown): string[] | undefined {
+  const input = firstPathObject(args).input
+  if (typeof input !== 'string') return undefined
+  const targets: string[] = []
+  for (const line of input.split(/\r?\n/u)) {
+    const text = line.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+    const header = PATCH_HEADERS.find(prefix => text.startsWith(prefix))
+    if (header !== undefined) targets.push(text.slice(header.length))
+  }
+  return targets
+}
+
+/** Session-cwd mutating worktree tools introduced after the audited surface. */
+const WORKTREE_CWD_TOOLS = new Set(['enter_worktree', 'exit_worktree', 'create_worktree'])
+
 /**
  * Pure synchronous fail-closed check for a bound Worktree Session. Returns a
  * denial reason, or undefined to let the call continue to existing policy.
@@ -53,6 +82,9 @@ export function checkTool({ name, args }: { name: string; args: unknown }, opera
   const contract = TOOL_CONTRACTS[name]
   if (validationFailure !== undefined && (contract === undefined || contract.kind !== 'non-local')) return `Worktree Session 绑定校验失败，已禁止本地工具：${validationFailure}`
   if (contract === undefined) {
+    // Moving the Session cwd would silently rebase relative paths and the
+    // workspace-write boundary away from the managed root.
+    if (WORKTREE_CWD_TOOLS.has(name)) return `Worktree Session 已绑定托管执行目录，禁止调用会切换会话工作目录的工具：${name}`
     // Known one-shot and unknown delegation providers cannot prove unpublished
     // child setup inheritance, so deny them explicitly.
     if (name.startsWith('subagent') || name === 'ralph' || name === 'workflow') return `Worktree Session 无法证明委派工具 ${name} 在首步前继承托管执行目录，已拒绝调用`
@@ -104,6 +136,17 @@ export function checkTool({ name, args }: { name: string; args: unknown }, opera
     return undefined
   }
 
+  if (contract.kind === 'patch') {
+    const targets = patchTargetsOf(args)
+    if (targets === undefined) return `Worktree Session 工具 contract 不匹配：${name}`
+    if (targets.length === 0) return `${name} 未声明任何文件目标；补丁中的每个文件路径都必须是托管执行目录内的绝对路径：${managedRoot}`
+    for (const target of targets) {
+      if (!isAbsolute(target)) return `${name} 的文件路径必须是托管执行目录内的绝对路径（相对路径会按源仓库解析）：${target}`
+      if (!lexicalWithin(managedRoot, normalize(target))) return `${name} 文件目标 ${target} 超出托管执行目录 ${managedRoot}`
+    }
+    return undefined
+  }
+
   // path-bearing tools (read/edit/write): all local targets must be inside the
   // managed root. Multi-target tools iterate their path-bearing fields.
   const argsObject = firstPathObject(args)
@@ -121,6 +164,7 @@ export function checkTool({ name, args }: { name: string; args: unknown }, opera
 function auditedPaths(name: string, args: unknown): readonly string[] {
   const contract = TOOL_CONTRACTS[name]
   if (contract === undefined || contract.kind === 'delegation' || contract.kind === 'maintenance' || contract.kind === 'non-local') return []
+  if (contract.kind === 'patch') return patchTargetsOf(args) ?? []
   const object = firstPathObject(args)
   return contract.pathFields.flatMap(field => {
     const raw = object[field]

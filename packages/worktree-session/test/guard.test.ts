@@ -148,6 +148,45 @@ describe('fail-closed managed-root tool policy', () => {
     expect(await physicalDecision({ name: 'write', arguments: { file_path: join(link, 'new.txt') } }, record)).toMatchObject({ kind: 'deny' })
   })
 
+  it('confines every apply_patch file header to absolute paths inside the managed root', async () => {
+    const { root, worktree, record } = await fixture()
+    const patch = (...headers: string[]) => ({ input: ['*** Begin Patch', ...headers, '*** End Patch'].join('\n') })
+    const inside = join(worktree, 'src', 'a.ts')
+    expect(TOOL_CONTRACTS.apply_patch).toMatchObject({ kind: 'patch', pathFields: ['input'] })
+    expect(checkTool({ name: 'apply_patch', args: patch(`*** Update File: ${inside}`, '@@', '-x', '+y') }, record)).toBeUndefined()
+    expect(checkTool({ name: 'apply_patch', args: patch(`*** Add File: ${join(worktree, 'b.ts')}`, '+b') }, record)).toBeUndefined()
+    // Relative paths resolve against the Session cwd, i.e. the source main checkout.
+    expect(checkTool({ name: 'apply_patch', args: patch('*** Add File: src/b.ts', '+b') }, record)).toMatch(/绝对路径/)
+    expect(checkTool({ name: 'apply_patch', args: patch(`*** Delete File: ${join(root, 'README.md')}`) }, record)).toMatch(/超出托管执行目录/)
+    // A move destination is a target too, even when the source is inside.
+    expect(checkTool({ name: 'apply_patch', args: patch(`*** Update File: ${inside}`, `*** Move to: ${join(root, 'a.ts')}`, '@@', '-x', '+y') }, record)).toMatch(/超出托管执行目录/)
+    // The official parser trims Unicode whitespace around headers; so does the scan.
+    expect(checkTool({ name: 'apply_patch', args: patch(`  *** Add File: ${join(root, 'x')}`, '+x') }, record)).toMatch(/超出托管执行目录/)
+    expect(checkTool({ name: 'apply_patch', args: { input: `<<EOF\n*** Begin Patch\r\n*** Add File: ../escape\r\n+x\r\n*** End Patch\nEOF` } }, record)).toMatch(/绝对路径/)
+    // Schema drift and header-less patches fail closed.
+    expect(checkTool({ name: 'apply_patch', args: { patch: 'x' } }, record)).toMatch(/contract/)
+    expect(checkTool({ name: 'apply_patch', args: patch() }, record)).toMatch(/未声明任何文件目标/)
+  })
+
+  it('applies physical containment to apply_patch targets behind symlinks', async () => {
+    const { root, worktree, record } = await fixture()
+    await mkdir(join(root, 'outside'))
+    await symlink(join(root, 'outside'), join(worktree, 'escape'))
+    const args = { input: `*** Begin Patch\n*** Add File: ${join(worktree, 'escape', 'new.txt')}\n+x\n*** End Patch` }
+    expect(checkTool({ name: 'apply_patch', args }, record)).toBeUndefined()
+    expect(await physicalDecision({ name: 'apply_patch', arguments: args }, record)).toMatchObject({ kind: 'deny' })
+    const ok = { input: `*** Begin Patch\n*** Update File: ${join(worktree, 'src', 'a.ts')}\n@@\n-x\n+y\n*** End Patch` }
+    expect(await physicalDecision({ name: 'apply_patch', arguments: ok }, record)).toEqual({ kind: 'allow' })
+  })
+
+  it('denies tools that would move the bound Session cwd', async () => {
+    const { worktree, record } = await fixture()
+    for (const name of ['enter_worktree', 'exit_worktree', 'create_worktree']) {
+      expect(checkTool({ name, args: { path: worktree } }, record)).toMatch(/切换会话工作目录/)
+      expect(checkTool({ name, args: {} }, record)).toMatch(/切换会话工作目录/)
+    }
+  })
+
   it('confinement allows existing paths physically inside the managed root', async () => {
     const { worktree } = await fixture()
     const ok = await confinePath(worktree, join(worktree, 'src', 'a.ts'))
