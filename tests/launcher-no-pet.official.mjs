@@ -12,13 +12,13 @@ import { runLauncher } from '../scripts/launcher/main.mjs'
 import { stopServer } from '../scripts/launcher/process.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
-// This acceptance consumes a complete built official rc.2 graph. Never skip a
+// This acceptance consumes a complete built official 0.3.0-rc.1 graph. Never skip a
 // negative control when the prerequisite is absent: report the missing graph.
 const runtime = process.env.DSH_TEST_OFFICIAL_RUNTIME
-assert(runtime && path.isAbsolute(runtime), 'DSH_TEST_OFFICIAL_RUNTIME must name a complete built rc.2 runtime directory')
+assert(runtime && path.isAbsolute(runtime), 'DSH_TEST_OFFICIAL_RUNTIME must name a complete built 0.3.0-rc.1 runtime directory')
 const requireRuntime = createRequire(path.join(runtime, 'package.json'))
 const cli = path.dirname(requireRuntime.resolve('@deepseek-ai/dsh/package.json'))
-assert.equal(JSON.parse(fs.readFileSync(path.join(cli, 'package.json'))).version, '0.2.0-rc.2')
+assert.equal(JSON.parse(fs.readFileSync(path.join(cli, 'package.json'))).version, '0.3.0-rc.1')
 const { runProfile } = await import(pathToFileURL(path.join(cli, 'lib/profile-boot.js')))
 const { createLaunchEnvironmentSnapshot } = await import(pathToFileURL(requireRuntime.resolve('@deepseek-ai/dsh-launch-environment')))
 const { loadProfileDirectory } = await import(pathToFileURL(requireRuntime.resolve('@deepseek-ai/dsh-app-boot')))
@@ -35,13 +35,13 @@ async function boot(t, extra = [], full = false) {
   const overlay = path.join(home, 'launcher.patch.json')
   fs.writeFileSync(overlay, JSON.stringify(full ? [
     { id: 'webserver', config: { host: '127.0.0.1', port: 0 } },
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] } },
-    { id: 'session-telemetry-otel', disabled: true },
+    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false } },
     { insert: extra },
   ] : [{ insert: [
     { id: 'webserver', name: '@deepseek-ai/dsh-host-webserver', config: { host: '127.0.0.1', port: 0 } },
     { id: 'credentials', name: '@deepseek-ai/dsh-credentials-local' },
     { id: 'connection', name: '@deepseek-ai/dsh-client-connection' },
+    { id: 'authentication-token', name: '@deepseek-ai/dsh-host-authentication-token' },
     ...extra,
   ] }]))
   let ctx
@@ -57,20 +57,26 @@ async function boot(t, extra = [], full = false) {
   })
   const result = await runProfile({
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: { DSH_HOME: home } }]),
-    profile: 'web', args: [], patchFiles: [overlay, noPetStopPatch(home, root, '0.2.0-rc.2')],
+    profile: 'web', args: [], patchFiles: [overlay, noPetStopPatch(home, root, '0.3.0-rc.1')],
     resolvedProfile: { profile: full ? loadProfileDirectory('test', dir, path.join(cli, 'package.json')) : { name: 'web', dir, patchPath: path.join(dir, 'cordis.patch.yml'), patches: [], layers: ['base', 'web-app'].map(name => ({ packageName: `@deepseek-ai/dsh-${name}`, packageDir: path.dirname(requireRuntime.resolve(`@deepseek-ai/dsh-${name}/package.json`)), patchPaths: [], patches: [] })), skippedBundles: [] }, installAnchor: path.join(cli, 'package.json') },
   })
   ctx = result.ctx
   await new Promise(setImmediate)
   const port = ctx.webServer.port
-  // Supply the real Connection's index exchange without frontend build/assets.
-  if (!full) ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/', handler(req, res) {
-    if (ctx.connection.authorizeIndex(req, res)) { res.writeHead(200); res.end('fixture') }
-  } }))
   const file = path.join(home, `run/dsh-pet-stop/${port}.json`)
   const identity = { pid: process.pid, created: 'fixture-owned-process', executable: process.execPath, argv: [process.execPath, 'official-profile-fixture'] }
   const initial = { state: 'owned', processes: [identity] }
-  return { ctx, home, port, file, initial, prepare: () => preparePetStop({ home, port, initial, probe: async () => initial }) }
+  return { ctx, home, port, file, initial, prepare: warn => preparePetStop({ home, port, initial, warn, probe: async () => initial }) }
+}
+
+async function assertNoDescriptor(f) {
+  assert.equal(fs.existsSync(f.file), false)
+  const warnings = []
+  const fallback = await f.prepare(message => warnings.push(message))
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /跳过 Pet 收尾/)
+  assert.equal(await fallback.resume(), 'not-needed')
+  await assert.rejects(verifyStopProtocol({ home: f.home, port: f.port, initial: f.initial, probe: async () => f.initial, deadlineAt: Date.now() + 100 }), /descriptor/)
 }
 
 test('real official runProfile/Loader/appReady and Connection prepare an ordinary noPet composition', async t => {
@@ -92,7 +98,7 @@ test('real Loader retains a Pet import-failure entry and refuses noPet after top
   assert(entry)
   assert.equal(entry.fiber, undefined)
   await assert.rejects(ticket.beforeSignal(), /unverified|failed|request|JSON/)
-  await assert.rejects(f.prepare(), /descriptor|unverified|failed/)
+  await assertNoDescriptor(f)
 })
 
 test('unknown modules, disabled Pet declarations and unexpanded includes cannot publish noPet', async t => {
@@ -104,8 +110,7 @@ test('unknown modules, disabled Pet declarations and unexpanded includes cannot 
     { id: 'include', name: 'cordis:include', disabled: true, config: { path: './missing.yml' } },
   ]) await t.test(row.id, async t => {
     const f = await boot(t, [row])
-    assert.equal(fs.existsSync(f.file), false)
-    await assert.rejects(f.prepare(), /descriptor/)
+    await assertNoDescriptor(f)
   })
 })
 
@@ -153,6 +158,19 @@ test('complete shipped official Web profile with its presets can stop without a 
   assert.deepEqual(signals, [[process.pid, 'SIGTERM']], 'signal port is stubbed; no real process is stopped')
 })
 
+test('an aggregate preset read failure invalidates the outstanding ticket', async t => {
+  const f = await boot(t, [], true)
+  const ticket = await f.prepare()
+  const read = t.mock.method(f.ctx.agentPresets, 'compositionInventory', async () => {
+    throw new AggregateError([new Error('fixture failure')])
+  })
+  await assert.rejects(ticket.beforeSignal(), /unverified response \(HTTP 409\)/)
+  assert.equal(read.mock.callCount(), 1)
+  read.mock.restore()
+  await assert.rejects(ticket.beforeSignal(), /unverified/)
+  await (await f.prepare()).beforeSignal()
+})
+
 test('real expanded group/include trees succeed, while preset-hidden Pet and unknown carriers refuse', async t => {
   const f = await boot(t, [{ id: 'group', name: 'cordis:group', group: true, config: [{ id: 'include', name: 'cordis:include', config: { path: './included.json' } }] }])
   await (await f.prepare()).beforeSignal()
@@ -184,8 +202,7 @@ test('retained official preset revisions remain visible when current declaration
   await f.ctx.loader.await()
   assert.equal(fs.existsSync(f.file), false, 'retained Pet revision prevents a fresh noPet descriptor')
   await lease[Symbol.asyncDispose]()
-  const { livePresetMounts } = await preset.parent.tree.import('@deepseek-ai/dsh-agent-preset-registry')
-  assert.deepEqual(livePresetMounts(f.ctx.root.fiber).flatMap(m => [...m.tree.entries()].filter(e => e.options.name === 'dsh-pet').map(e => e.id)), [], 'no retained Pet tree remains after releasing the lease')
+  assert.equal(f.ctx.agentPresets.inspectCompositions().filter(p => p.id === 'retained').length, 1, 'only the current revision remains after releasing the lease')
   assert.deepEqual(preset.options.config.plugins, [])
   assert.equal(stop.disabled, false)
   assert.equal(stop.fiber.state, 2)

@@ -91,6 +91,11 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 15 个声明宿主范围的包切换到 `>=0.3.0-rc.1 <0.4.0-0`，按 0.x 不兼容升级提高次版本。collab-kernel 与两个 cockpit shim 没有 DSH peer，未改声明。旧锁与新版 Cordis 冲突，在临时目录保留无关锁项、重解宿主相关依赖，再回根目录用 npm 12 生成锁。`npm ci --ignore-scripts`、`npm ls --all` 通过，锁内 115 个 DSH 家族包均为目标版且未嵌套，Zod 仅 4.6.6 一份。
 - 运行体来源、退役兼容环境、包自包含及 peer 等五个根测试文件 30/30。React 19 类型修正后 system-clock、home-network-model-guard 的类型检查和构建通过，测试分别 21/21、96/96。首次完整工作区复查还剩 38 条类型错误，涉及 AUTO、Collab、Host 浏览器、Magpie、Memex 和 Pet。此处仅记录迁移起点，未进行候选组合部署或认定插件兼容。
 
+## 启动器与官方 Web（3.3）
+
+- Node 24.22.3，`DSH_TEST_OFFICIAL_RUNTIME` 指向独立安装的 0.3.0-rc.1。每次使用新的临时 DSH_HOME 和随机回环端口。最小配置加载 WebServer、credentials-local、client-connection、host-authentication-token 与 noPet。完整配置加载官方 base、web-app 和 noPet。遍历完整配置的 Loader 与预设声明，收集去重后的 239 个官方模块。standard、chat、ptc、minimal、cordis 均可读取。旧版 `livePresetMounts` 已移除，改用 `compositionInventory()` 对照 `inspectCompositions()`，多个保留版本时拒绝签发。
+- `node --test tests/launcher-{no-pet.official,no-pet-profile.test,pet-stop.test,lifecycle.test}.mjs` 共 93/93。0.3 每次 token 认证结束会释放临时 Peer，曾导致握手成功但下一次请求票据已失效。只排除 token 插件的临时子作用域后，真实 303 换取 Cookie、prepare、status 和 resume 通过。完整配置的 launcher stop 记录一次模拟 SIGTERM，不向真实进程发信号。拒绝错误来源、凭据、身份、聚合读取异常、未知模块和动态装载。按现行 launcher-host-lifecycle 规范区分缺凭据告警跳过排空与已有凭据握手失败拒绝停止。真实独立进程停止另由 4.2 验收。
+
 ## Magpie Connector 单包（3.4）
 
 - 2026-12-14 复核 [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 仍为 `440e3ab`，父提交 `7a006a5` 为 0.7.7。PR 和本地运行时源码相同。沿用其宿主范围和 `INVALID_TOOL_ARGUMENTS` 重试预期。按本仓约定保留 0.8.0、Node 与 React 19 要求、Cordis 开发范围及六个 DSH peer 的补充范围。

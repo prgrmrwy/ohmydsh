@@ -6,6 +6,7 @@ import known from './no-pet-known-modules.json' with { type: 'json' }
 
 export const name = 'launcher-no-pet-stop'
 export const inject = ['loader', 'connection', 'webServer', 'profileContext']
+const ROOT = Symbol.for('cordis.root')
 const ACTIVE = 2 // Cordis FiberState is a compile-time const enum.
 const CARRIER = Symbol.for('cordis.group')
 const staticModules = new Set(known.modules)
@@ -29,12 +30,11 @@ function checkRows(rows) {
   }
 }
 
-function runtimeSnapshot(loader, presetMounts) {
-  const trees = [loader, ...(presetMounts?.(loader.ctx.root.fiber) ?? []).map(mount => mount.tree)]
-  if (trees.some(tree => tree.getTasks().length)) reject()
-  const entries = trees.flatMap(tree => [...tree.entries()])
-  if (entries.some(entry => unknownName(entry.options.name))) uncertainRoots.add(loader.ctx.root.fiber)
-  if (uncertainRoots.has(loader.ctx.root.fiber)) reject()
+function runtimeSnapshot(loader) {
+  if (loader.getTasks().length) reject()
+  const entries = [...loader.entries()]
+  if (entries.some(entry => unknownName(entry.options.name))) uncertainRoots.add(loader.ctx[ROOT].fiber)
+  if (uncertainRoots.has(loader.ctx[ROOT].fiber)) reject()
   const seen = new Set(entries)
   const checkGroup = group => {
     if (!group || !Array.isArray(group.data)) reject()
@@ -43,7 +43,7 @@ function runtimeSnapshot(loader, presetMounts) {
       if (!seen.has(child) || child.options !== row || child.parent !== group) reject()
     }
   }
-  for (const tree of trees) checkGroup(tree.root)
+  checkGroup(loader.root)
   for (const entry of entries) {
     const row = entry.options
     if (typeof row.name !== 'string' || isPet(row.name)) reject()
@@ -107,6 +107,14 @@ export function apply(ctx, config) {
   const bootId = randomUUID()
   let ticket, release, retired = false, epoch = 0
   const invalidate = () => { epoch++; ticket = undefined }
+  // Each authenticated HTTP request creates and disposes a temporary Peer scope.
+  // The token plugin itself and all Loader changes still invalidate the ticket.
+  const onLifecycle = fiber => {
+    if (fiber.entry?.options.name === '@deepseek-ai/dsh-host-authentication-token' &&
+        fiber !== fiber.entry.fiber && fiber.runtime.name === 'scope') return
+    if (fiber.entry && unknownName(fiber.entry.options.name)) uncertainRoots.add(ctx[ROOT].fiber)
+    invalidate()
+  }
   const retire = () => {
     invalidate()
     if (!release) return
@@ -117,29 +125,16 @@ export function apply(ctx, config) {
   // Withdraw before a newly added/reloaded Pet can register its own route.
   ctx.on('loader/entry-init', retire, { global: true })
   ctx.on('loader/partial-dispose', (entry, legacy) => {
-    if (unknownName(entry.options.name) || (legacy?.name && unknownName(legacy.name))) uncertainRoots.add(ctx.root.fiber)
+    if (unknownName(entry.options.name) || (legacy?.name && unknownName(legacy.name))) uncertainRoots.add(ctx[ROOT].fiber)
     retire()
   }, { global: true })
-  ctx.on('internal/plugin', fiber => {
-    if (fiber.entry && unknownName(fiber.entry.options.name)) uncertainRoots.add(ctx.root.fiber)
-    invalidate()
-  }, { global: true })
-  ctx.on('internal/status', invalidate, { global: true })
+  ctx.on('internal/plugin', onLifecycle, { global: true })
+  ctx.on('internal/status', onLifecycle, { global: true })
   ctx.on('loader/volatile-update', invalidate, { global: true })
-  const dynamicChanged = () => { uncertainRoots.add(ctx.root.fiber); retire() }
+  const dynamicChanged = () => { uncertainRoots.add(ctx[ROOT].fiber); retire() }
   ctx.on('cordis/dynamic-package', dynamicChanged, { global: true })
   ctx.on('cordis/dynamic-retract', dynamicChanged, { global: true })
   const install = async () => {
-    if (ctx.fiber.state !== ACTIVE || retired) return
-    // Read after full boot: a nested include can introduce the registry later
-    // than this plugin. Its public export also covers retained preset revisions.
-    const registry = [...ctx.loader.entries()].find(entry => entry.options.name === '@deepseek-ai/dsh-agent-preset-registry')
-    let presetMounts
-    if (registry) {
-      const exports = await registry.parent.tree.import(registry.options.name)
-      if (typeof exports.livePresetMounts !== 'function') return
-      presetMounts = exports.livePresetMounts
-    }
     if (ctx.fiber.state !== ACTIVE || retired) return
     const checkDynamic = entries => {
       // Dynamic Host halves are raw child fibers, outside the Loader trees.
@@ -147,31 +142,46 @@ export function apply(ctx, config) {
         if (entry.options.name !== '@deepseek-ai/dsh-cordis-host-runner' || entry.disabled) continue
         const runner = entry.fiber.ctx.get('dynamicCordisRunner')
         if (!runner) reject()
-        if (runner.inventory().length) { uncertainRoots.add(ctx.root.fiber); reject() }
+        if (runner.inventory().length) { uncertainRoots.add(ctx[ROOT].fiber); reject() }
       }
     }
     const certify = async () => {
       const generation = epoch
-      const before = runtimeSnapshot(ctx.loader, presetMounts)
+      const before = runtimeSnapshot(ctx.loader)
       checkDynamic(before.entries)
+      const inventories = []
       for (const entry of before.entries) {
         if (entry.options.name !== '@deepseek-ai/dsh-agent-preset-registry' || entry.disabled) continue
         const presets = entry.fiber.ctx.get('agentPresets')
-        if (!presets || (await presets.compositionInventory()).some(preset => preset.broken !== undefined)) reject()
+        const declared = await presets.compositionInventory()
+        const retained = presets.inspectCompositions()
+        // A retained previous revision can hide disabled rows from the active module list.
+        // Require a single live revision per declaration, including after HMR.
+        const ids = new Set(declared.map(preset => preset.id))
+        if (ids.size !== declared.length || retained.some(preset => !ids.delete(preset.id)) || ids.size) reject()
+        if (declared.some(preset => preset.broken !== undefined || preset.rows.some(row => !staticModules.has(row.moduleName))) ||
+            retained.some(preset => preset.leakedServices.length || preset.modules.some(row => !staticModules.has(row.moduleName)))) {
+          uncertainRoots.add(ctx[ROOT].fiber)
+          reject()
+        }
+        inventories.push({ declared, retained })
       }
-      const after = runtimeSnapshot(ctx.loader, presetMounts)
+      const after = runtimeSnapshot(ctx.loader)
       checkDynamic(after.entries)
       if (generation !== epoch || !sameSnapshot(before, after)) reject()
+      after.text += JSON.stringify(inventories)
       return after
     }
     try { await certify() } catch { return }
     if (ctx.fiber.state !== ACTIVE || retired) return
     const port = ctx.webServer.port
     const origin = `http://127.0.0.1:${port}`
-    const descriptor = { v: 1, pid: process.pid, bootId, profile: 'web', origin, authenticatedUrl: ctx.connection.authenticatedUrl(origin) }
-    const unregister = ctx.webServer.register({ kind: 'exact', path: '/dsh-pet/api/prepare-stop', handler: async (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { json(res, rejection, { ok: false }); return }
+    const entries = []
+    ctx.emit('webserver/entry-url', origin, entries)
+    const urls = entries.filter(entry => entry.open && entry.label === 'dsh web')
+    if (urls.length !== 1 || new URL(urls[0].url).origin !== origin) return
+    const descriptor = { v: 1, pid: process.pid, bootId, profile: 'web', origin, authenticatedUrl: urls[0].url }
+    const unregister = ctx.webServer.register({ kind: 'exact', path: '/dsh-pet/api/prepare-stop', auth: 'required', handler: async (req, res) => {
       if (req.headers.host !== new URL(origin).host || req.headers.origin !== origin) { json(res, 403, { ok: false }); return }
       if (req.method !== 'POST') { json(res, 405, { ok: false }); return }
       try {
