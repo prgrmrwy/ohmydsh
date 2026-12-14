@@ -5,10 +5,11 @@
  *
  *   headless Chrome ──DevTools protocol──▶ cockpit page (http://127.0.0.1:C, cross-port, same-site)
  *        └─ iframe ▶ DSH test instance (http://127.0.0.1:D): the real Host WebServer, the real
- *                    `dsh-client-connection` (launch-token login → `dsh-auth-*` cookie), the BUILT plugin
+ *                    Connection and Token provider (entry URL → `dsh-auth-*` Cookie), the BUILT plugin
  *                    (`lib/index.js`) and the real `dsh-host-frontend-static` fallback serving a tiny dist
  *                    (index.html + harness scripts; in `tab` mode also the BUILT client `lib/client.js`
  *                    mounted through a fake `__ModuleLoader__` / `betterSidebar`).
+ * DSHLS_RUNTIME_DIR points to the installed DSH package that supplies Token.
  *        └─ tab iframe[data-dshls] ▶ /dsh-local-service/p/<port>/… ▶ upstream servers (counted).
  *
  * Chrome comes from `DSHLS_CHROME` (default: the macOS standard path). A missing Chrome
@@ -27,8 +28,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import * as FrontendStatic from '@deepseek-ai/dsh-host-frontend-static'
+import { rolldown } from 'rolldown'
 import WebSocket, { WebSocketServer } from 'ws'
-import { settle, startHostHarness, type HostHarness, type PluginModule } from '../support/host-harness.ts'
+import { loadRuntimeModule, settle, startHostHarness, type HostHarness, type PluginModule } from '../support/host-harness.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const PACKAGE_ROOT = resolve(HERE, '../..')
@@ -247,7 +249,7 @@ const SENTINEL = `<script>if (window.frameElement && window.frameElement.hasAttr
 
 /**
  * Page environment loaded by the DSH test index. Always reports `boot`. In `tab` mode it also
- * provides React (UMD), a fake `__ModuleLoader__`, a fake `ctx.betterSidebar` and mounts the
+ * provides bundled React, a fake `__ModuleLoader__`, a fake `ctx.betterSidebar` and mounts the
  * registered tab (`window.__hx.mount()` / `unmount()` / `dispose()`).
  */
 const HARNESS_ENV_JS = `(() => {
@@ -257,11 +259,6 @@ const HARNESS_ENV_JS = `(() => {
   if (!window.__HX_TAB_MODE__) return
   const modules = {}
   const MODULE_ID = 'dsh-host-browsing'
-  const jsxRuntime = {
-    Fragment: React.Fragment,
-    jsx: (t, p, k) => React.createElement(t, k === undefined ? p : { ...p, key: k }),
-    jsxs: (t, p, k) => React.createElement(t, k === undefined ? p : { ...p, key: k }),
-  }
   window.__ModuleLoader__ = { load: (m) => { modules[m.id] = m } }
   const loadClient = () => new Promise((resolve, reject) => {
     const s = document.createElement('script'); s.src = 'client.js'; s.onload = resolve; s.onerror = () => reject(new Error('client.js failed to load')); document.head.appendChild(s)
@@ -296,7 +293,7 @@ const HARNESS_ENV_JS = `(() => {
   loadClient().then(() => {
     const req = (id) => {
       if (id === 'react') return React
-      if (id === 'react/jsx-runtime') return jsxRuntime
+      if (id === 'react/jsx-runtime') return window.jsxRuntime
       if (id === 'react-dom' || id === 'react-dom/client') return ReactDOM
       return {}
     }
@@ -312,15 +309,17 @@ const HARNESS_ENV_JS = `(() => {
 const PROBE_SW = `self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))`
 
-function reactAsset(name: 'react' | 'react-dom'): string {
-  const file = name === 'react' ? 'umd/react.development.js' : 'umd/react-dom.development.js'
-  const candidates = [resolve(PACKAGE_ROOT, 'node_modules', name, file), resolve(PACKAGE_ROOT, '../../node_modules', name, file)]
-  const found = candidates.find((p) => existsSync(p))
-  if (found === undefined) throw new Error(`harness: ${name} UMD build not found (tried ${candidates.join(', ')})`)
-  return found
+// React 19 no longer publishes the UMD files the browser fixture used.
+async function buildReactAsset(file: string): Promise<void> {
+  const bundle = await rolldown({ input: join(HERE, 'react-globals.ts'), platform: 'browser' })
+  try {
+    await bundle.write({ format: 'iife', file })
+  } finally {
+    await bundle.close()
+  }
 }
 
-function buildDist(dir: string, mode: 'tab' | 'bare', extraHead: string, language: 'zh' | 'en'): string {
+async function buildDist(dir: string, mode: 'tab' | 'bare', extraHead: string, language: 'zh' | 'en'): Promise<string> {
   mkdirSync(join(dir, '__harness-sw'), { recursive: true })
   writeFileSync(join(dir, 'harness-env.js'), HARNESS_ENV_JS)
   writeFileSync(join(dir, '__harness-sw', 'sw.js'), PROBE_SW)
@@ -329,9 +328,8 @@ function buildDist(dir: string, mode: 'tab' | 'bare', extraHead: string, languag
     const client = resolve(PACKAGE_ROOT, 'lib/client.js')
     if (!existsSync(client)) throw new Error(`harness: ${client} is missing — run "npm run build" first (the browser suite exercises the BUILT plugin)`)
     copyFileSync(client, join(dir, 'client.js'))
-    copyFileSync(reactAsset('react'), join(dir, 'react.js'))
-    copyFileSync(reactAsset('react-dom'), join(dir, 'react-dom.js'))
-    scripts = `<script>window.__HX_TAB_MODE__ = true; window.__HX_LOCALE__ = '${language}'</script><script src="react.js"></script><script src="react-dom.js"></script>`
+    await buildReactAsset(join(dir, 'react.js'))
+    scripts = `<script>window.__HX_TAB_MODE__ = true; window.__HX_LOCALE__ = '${language}'</script><script src="react.js"></script>`
   }
   const index = `<!doctype html><html><head><meta charset="utf-8"><title>dsh</title>${SENTINEL}${extraHead}</head><body>DSH${scripts}<script src="harness-env.js"></script></body></html>`
   const distIndex = join(dir, 'index.html')
@@ -426,10 +424,13 @@ export class BrowserHarness {
   ) {}
 
   static async start(options: BrowserHarnessOptions = {}): Promise<BrowserHarness> {
+    if (process.env.DSHLS_RUNTIME_DIR === undefined) {
+      throw new Error('browser harness: set DSHLS_RUNTIME_DIR to the installed DSH package for the official Token provider')
+    }
     const chromePath = options.chrome ?? findChrome()
     const mode = options.mode ?? 'bare'
     const dist = mkdtempSync(join(tmpdir(), 'dshls-dist-'))
-    const distIndex = buildDist(dist, mode, options.extraHead ?? '', options.language ?? 'zh')
+    const distIndex = await buildDist(dist, mode, options.extraHead ?? '', options.language ?? 'zh')
     const reports: Report[] = []
     const dshRequests: DshRequest[] = []
     const dshUpgrades: DshRequest[] = []
@@ -471,6 +472,7 @@ export class BrowserHarness {
     dsh.webServer.register({
       kind: 'exact',
       path: REPORT_PATH,
+      auth: 'anonymous',
       handler: (req, res) => {
         const chunks: Buffer[] = []
         req.on('data', (c: Buffer) => chunks.push(c))
@@ -486,12 +488,13 @@ export class BrowserHarness {
       },
     })
     // The real frontend-static fallback serving the dist (index goes through the real renderIndex + taps).
-    const staticFiber = dsh.ctx.plugin(FrontendStatic as never, { distIndex } as never)
+    const runtimeFrontend = await loadRuntimeModule('@deepseek-ai/dsh-host-frontend-static', FrontendStatic)
+    const staticFiber = dsh.ctx.plugin(runtimeFrontend as never, { distIndex } as never)
     await staticFiber
-    await new Promise((r) => setTimeout(r, 50))
+    await settle()
 
-    // Cockpit stand-in: cross-port, same-site parent embedding the DSH page through the launch-token URL.
-    const dshUrl = dsh.connection!.authenticatedUrl(dsh.origin)
+    // Cockpit stand-in: cross-port, same-site parent embedding the official DSH entry URL.
+    const dshUrl = dsh.entryUrl()
     const cockpitServer = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end(`<!doctype html><html><body>COCKPIT<iframe id="dsh" src="${dshUrl}" style="width:1000px;height:700px"></iframe></body></html>`)

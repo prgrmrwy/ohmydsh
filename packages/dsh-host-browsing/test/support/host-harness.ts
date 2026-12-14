@@ -2,14 +2,10 @@
  * Node test harness for the Host half of dsh-host-browsing
  * (tasks.md 0.3, test-plan "两类测试 → Node 测试").
  *
- * What is REAL: the Host WebServer (`@deepseek-ai/dsh-host-webserver`) listening
- * on a random loopback port, and `@deepseek-ai/dsh-client-connection` with its
- * genuine browser-session authentication — cookies are minted by the package's
- * own `authorizeIndex` token exchange and verified by its own
- * `requestRejection` (Host fence, Sec-Fetch-Site: cross-site, Origin exact match,
- * signed `dsh-auth-*` cookie). Nothing here fakes a gate.
- * What is STUBBED: only the `credentials` service (an in-memory record store the
- * connection plugin needs to keep its signing secret).
+ * Runs the official WebServer and Connection on a random loopback port.
+ * The default fixture registers an in-memory Cookie verifier with Connection.
+ * DSHLS_RUNTIME_DIR points to an installed DSH package and selects its official
+ * Token provider and entry URL exchange, backed by in-memory credentials.
  *
  * Usage:
  *
@@ -24,27 +20,29 @@
  * Zero-count assertions MUST be paired with a positive control in the same test
  * (see `positiveControl`), and run only after an explicit completion signal.
  */
+import { randomUUID } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import type { IncomingHttpHeaders, IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http'
+import type { IncomingHttpHeaders, IncomingMessage, RequestListener, Server } from 'node:http'
+import { createRequire } from 'node:module'
 import type { AddressInfo, Socket } from 'node:net'
+import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import * as ConnectionPlugin from '@deepseek-ai/dsh-client-connection'
+import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 
-/** Minimal shape of the services the harness touches (avoids depending on module-augmented Context typing). */
-export interface HarnessConnection {
-  requestRejection(request: IncomingMessage): number | undefined
-  authorizeIndex(request: IncomingMessage, response: ServerResponse): boolean
-  authenticatedUrl(baseUrl: string): string
-}
-export interface HarnessWebServer {
-  readonly port: number | undefined
-  register(route: { kind: 'exact' | 'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void> }): () => void
-  registerUpgrade(route: { path: string; handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void> }): () => void
-  registerFallback(handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>): () => void
-  tapIndex(transform: (html: string) => string): () => void
-  renderIndex(html: string, peer: unknown): string
+export async function loadRuntimeModule<T>(id: string, installed?: T): Promise<T> {
+  const dir = process.env.DSHLS_RUNTIME_DIR
+  if (dir === undefined) {
+    if (installed !== undefined) return installed
+    throw new Error('host-harness: set DSHLS_RUNTIME_DIR to the installed DSH package for the official Token provider')
+  }
+  const require = createRequire(resolve(dir, 'package.json'))
+  const entry = pathToFileURL(require.resolve(id)).href
+  return import(/* @vite-ignore */ entry) as Promise<T>
 }
 
 /** A cordis plugin module (namespace with `apply`) such as `../../src/index.ts`. */
@@ -59,10 +57,8 @@ export interface HostHarnessOptions {
    */
   plugin?: PluginModule | PluginModule[]
   /**
-   * `minimal` (default, requires connection): fallback that performs the real
-   * `authorizeIndex` token exchange on `/` and answers 404 everywhere else, like the
-   * official frontend-static fallback does for unknown paths. `none`: leave the
-   * WebServer's built-in 404 in place.
+   * `minimal` (default): protected index on `/` and `/index.html`, 404 elsewhere.
+   * `none`: leave the WebServer's built-in 404 in place.
    */
   fallback?: 'minimal' | 'none'
   /** Config passed to the connection plugin (e.g. `trustedHosts`). */
@@ -93,18 +89,17 @@ export type UpgradeOutcome =
 
 export interface HostHarness {
   ctx: Context
-  webServer: HarnessWebServer
-  connection: HarnessConnection | undefined
+  webServer: WebServer
+  connection: HostConnectionHandle | undefined
   /** The WebServer's actual listening port. */
   port: number
   /** `http://127.0.0.1:<port>` */
   origin: string
   /** `Host` header value for the default authority (`127.0.0.1:<port>`). */
   authority: string
-  /**
-   * Run the real launch-token exchange for `authority` (default `127.0.0.1:<port>`) and return
-   * the minted cookie as `name=value`. The cookie is bound to that authority (its name is derived from it).
-   */
+  /** Get the official Token entry URL when DSHLS_RUNTIME_DIR is set. */
+  entryUrl(authority?: string): string
+  /** Get a fixture Cookie bound to this authority, using the official exchange when available. */
   login(authority?: string): Promise<string>
   /** Plain HTTP request over a fresh TCP connection (no agent, no keep-alive), arbitrary headers incl. Host. */
   request(options: RawRequestOptions): Promise<RawResponse>
@@ -119,6 +114,7 @@ export interface HostHarness {
 function provideCredentials(ctx: Context): void {
   const records = new Map<unknown, unknown>()
   ctx.provide('credentials', {
+    async readRecord(key: unknown) { return records.get(key) },
     async modifyRecord(key: unknown, mutate: (current: unknown) => Promise<unknown>) {
       const next = await mutate(records.get(key))
       if (next !== undefined) records.set(key, next)
@@ -139,39 +135,55 @@ function collect(stream: IncomingMessage): Promise<Buffer> {
 export async function startHostHarness(options: HostHarnessOptions = {}): Promise<HostHarness> {
   const withConnection = options.connection ?? true
   const fallback = options.fallback ?? 'minimal'
-  const ctx = new Context()
-  provideCredentials(ctx)
-  const webFiber = ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  const [{ Context: RuntimeContext }, { default: RuntimeWebServer }, runtimeConnection] = await Promise.all([
+    loadRuntimeModule('@deepseek-ai/cordis', { Context }),
+    loadRuntimeModule('@deepseek-ai/dsh-host-webserver', { default: WebServer }),
+    loadRuntimeModule('@deepseek-ai/dsh-client-connection', ConnectionPlugin),
+  ])
+  const ctx = new RuntimeContext()
+  const webFiber = ctx.plugin(RuntimeWebServer, { host: '127.0.0.1', port: 0 })
   await webFiber
-  const webServer = ctx.get('webServer') as unknown as HarnessWebServer
+  const webServer = ctx.webServer
   const port = webServer.port
   if (port === undefined) throw new Error('host-harness: WebServer did not report a listening port')
 
   const fibers: Array<{ dispose(): unknown }> = [webFiber]
   const pluginFibers: Array<{ dispose(): unknown }> = []
-  let connection: HarnessConnection | undefined
+  const officialToken = process.env.DSHLS_RUNTIME_DIR !== undefined
+  const cookies = new Map<string, string>()
+  let connection: HostConnectionHandle | undefined
   if (withConnection) {
-    const connectionFiber = ctx.plugin(ConnectionPlugin as never, options.connectionConfig as never)
+    const connectionFiber = ctx.plugin(runtimeConnection as never, options.connectionConfig as never)
     await connectionFiber
     fibers.unshift(connectionFiber)
-    connection = ctx.get('connection') as unknown as HarnessConnection
+    connection = ctx.get('connection')
     if (connection === undefined) throw new Error('host-harness: connection service missing after plugin load')
+    if (officialToken) {
+      provideCredentials(ctx)
+      const token = await loadRuntimeModule<PluginModule>('@deepseek-ai/dsh-host-authentication-token')
+      const tokenFiber = ctx.plugin(token as never)
+      await tokenFiber
+      await settle()
+      fibers.unshift(tokenFiber)
+    } else {
+      const peer = connection.createPeer({ principal: { kind: 'owner' } })
+      connection.authentication.register({
+        authenticate({ headers }) {
+          if (headers instanceof Headers || typeof headers.host !== 'string' || typeof headers.cookie !== 'string') return
+          const cookie = cookies.get(headers.host)
+          return cookie !== undefined && headers.cookie.split(';').some(pair => pair.trim() === cookie) ? peer : undefined
+        },
+      })
+    }
   }
 
   if (fallback === 'minimal') {
-    if (connection === undefined) throw new Error('host-harness: fallback "minimal" needs the connection plugin')
-    const conn = connection
-    webServer.registerFallback((req, res) => {
-      const pathname = new URL(req.url ?? '/', 'http://x').pathname
-      if (pathname !== '/' && pathname !== '/index.html') {
-        res.writeHead(404)
-        res.end()
-        return
-      }
-      if (!conn.authorizeIndex(req, res)) return
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><html><head></head><body>dsh-index</body></html>')
-    })
+    for (const path of ['/', '/index.html']) {
+      webServer.register({ kind: 'exact', path, auth: 'required', handler(_req, res) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><head></head><body>dsh-index</body></html>')
+      } })
+    }
   }
 
   const plugins = options.plugin === undefined ? [] : Array.isArray(options.plugin) ? options.plugin : [options.plugin]
@@ -239,14 +251,26 @@ export async function startHostHarness(options: HostHarnessOptions = {}): Promis
       req.end(opts.body)
     })
 
+  const entryUrl = (forAuthority = authority): string => {
+    const entries: WebEntryUrl[] = []
+    ctx.emit(webServer, 'webserver/entry-url', `http://${forAuthority}/`, entries)
+    const entry = entries[0]
+    if (entry === undefined) throw new Error('host-harness: official Token entry unavailable; check DSHLS_RUNTIME_DIR')
+    return entry.url
+  }
+
   const login = async (forAuthority = authority): Promise<string> => {
     if (connection === undefined) throw new Error('host-harness: login() needs the connection plugin')
-    const tokenUrl = new URL(connection.authenticatedUrl(`http://${forAuthority}`))
+    if (!officialToken) {
+      const cookie = cookies.get(forAuthority) ?? `dsh-auth-${randomUUID()}=${randomUUID()}`
+      cookies.set(forAuthority, cookie)
+      return cookie
+    }
+    const tokenUrl = new URL(entryUrl(forAuthority))
     const res = await request({ path: `${tokenUrl.pathname}${tokenUrl.search}`, headers: { host: forAuthority } })
-    if (res.status !== 303) throw new Error(`host-harness: launch-token exchange expected 303, got ${String(res.status)}: ${res.text()}`)
-    const setCookie = res.headers['set-cookie']?.[0]
-    const cookie = setCookie?.split(';', 1)[0]
-    if (cookie === undefined || !cookie.startsWith('dsh-auth-')) throw new Error(`host-harness: no dsh-auth cookie minted (set-cookie: ${String(setCookie)})`)
+    if (res.status !== 303) throw new Error(`host-harness: launch-token exchange expected 303, got ${String(res.status)}`)
+    const cookie = res.headers['set-cookie']?.[0]?.split(';', 1)[0]
+    if (cookie === undefined || !cookie.startsWith('dsh-auth-')) throw new Error('host-harness: no dsh-auth cookie minted')
     return cookie
   }
 
@@ -257,6 +281,7 @@ export async function startHostHarness(options: HostHarnessOptions = {}): Promis
     port,
     origin: `http://${authority}`,
     authority,
+    entryUrl,
     login,
     request,
     upgrade,

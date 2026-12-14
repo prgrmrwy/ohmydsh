@@ -33,7 +33,7 @@
 ### 4. 工具、鉴权和默认值
 
 - 用目标工具注册表验证作用域内可执行工具，分别覆盖原生和 PTC。两个 Pet preset 显式设置 `applyPatch: false`，Locus 主会话执行守卫同步拒绝 `apply_patch`。验证子会话只读和高权限组合、新 Team 工具、工作目录切换、跨根补丁和 symlink。
-- host-browsing 与 Pet 走官方受保护路由、`connection.admit` 和官方入口 URL。验证 iframe、SW、WS、索引、拒绝和服务不可用分支，避免泄露令牌。分别撤下 connection-webserver 与 sandbox shim 做对照，前者检查接线唯一和鉴权，后者检查订阅工具参数、权限与历史恢复。任一不等价就恢复对应项。保留文件观察、心跳和 session-id-copy，验证无重复接线。
+- host-browsing 与 Pet 通过官方受保护路由取得 owner Peer，使用官方入口 URL。WS 在升级时要求认证，让官方 Token 能登记连接并在撤销登录时关闭隧道。验证 iframe、SW、WS、索引、拒绝和服务不可用分支，避免泄露令牌。分别撤下 connection-webserver 与 sandbox shim 做对照，前者检查接线唯一和鉴权，后者检查订阅工具参数、权限与历史恢复。任一不等价就恢复对应项。保留文件观察、心跳和 session-id-copy，验证无重复接线。
 - Web 搜索固定 `deepseek-search-api`，分别验证 DeepSeek 与 Magpie 路由、缺 key 提示及无意外 Messages 请求。保留个性化推荐默认行为。核对 `CONTENT_REFUSED` 分类。
 
 ## Risks / Trade-offs

@@ -24,7 +24,7 @@ When DSH drives a remote machine, open that machine's own localhost services rig
 dsh plugin --profile web add dsh-host-browsing
 ```
 
-Needs DSH `>=0.2.2-rc.1`, the `dsh-better-sidebar` plugin and a Chromium-family browser.
+Needs DSH `>=0.3.0-rc.1 <0.4.0-0`, the `dsh-better-sidebar` plugin and a Chromium-family browser.
 
 ## Usage
 
@@ -37,7 +37,9 @@ Open the tab, click a listed service or type an address with an explicit port.
 
 ## Security and limits
 
-- Proxied pages share DSH's origin: only open services you trust. Every request needs a DSH session.
+- Proxied pages share DSH's origin. Open only services you trust.
+- The proxy, service list and Service Worker script use a protected DSH HTTP route and require an owner Peer plus `Sec-Fetch-Site: same-origin` or `none`. The protected WebSocket route uses DSH's Host and Origin checks and the admitted owner Peer. When DSH revokes that browser login, the proxy closes both the client and upstream sockets. Browsers omit `Sec-Fetch-Site` on upgrades.
+- The proxy sends only target-scoped cookies upstream. DSH launch tokens are exchanged through the DSH entry page. The proxy rewrites `Referer` to the upstream origin and preserves application `Authorization` headers on HTTP.
 - Chromium only; without `dsh-better-sidebar` nothing is registered.
 - Requests from Workers and nested iframes may reach loopback of your own computer.
 - Non-HTML responses (JSON, text, PDF) are not shown in the tab.
@@ -49,7 +51,7 @@ Open the tab, click a listed service or type an address with an explicit port.
 
 ## Development
 
-`npm run build && npm run typecheck && npm test` in this directory; `npm run test:browser` needs a local Chrome (`DSHLS_CHROME`).
+Run `npm run build && npm run typecheck && npm test` in this directory. The Node suite uses the official WebServer and Connection with an in-memory Cookie verifier by default. Set `DSHLS_RUNTIME_DIR` to an installed `@deepseek-ai/dsh` package directory to use the official Token provider and run the WebSocket login revocation test. `npm run test:browser` requires that runtime directory and a local Chrome (`DSHLS_CHROME`).
 
 ## Removal
 

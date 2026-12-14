@@ -347,7 +347,7 @@ customizations:
     version: 0.2.0
     enabled: true
     brief: 本地服务 tab(经 DSH Host 同源代理在侧栏打开 Host 本机 127.0.0.1:端口,跨机免建隧道)
-    note: '自研,spec sidebar-local-service-browser。右侧「本地服务」tab:输入 127.0.0.1:端口(含 localhost、[::1])即显示 DSH Host 机器上的该端口,经 Cockpit 跨机免 SSH 隧道。Host 在 DSH 同源 server 加 /dsh-local-service 代理、WebSocket 入口与 index 历史守卫(tapIndex);请求须有 DSH 会话且 Sec-Fetch-Site 同源,只连 Host 回环并排除 DSH 端口。信任面:被代理页面与 DSH 同源,可调用 DSH API(D9),只开信任的服务;代理 cookie 会被浏览器发往你电脑同一回环主机的其它本机服务(D4 残余风险)。已知例外:Worker、嵌套 iframe、未受控时 window.stop 前已解析的脚本;跨文档后退先向 DSH 同名路径发一次 GET。仅 Chromium;需 DSH>=0.2.2-rc.1,依赖 better-sidebar(缺失不激活)。升级复核:requestRejection 检查顺序、tapIndex 顺序、fallback 行为、registerTab。回滚:enabled:false → dsh build → 重启;残留 SW 见包 README。'
+    note: '自研,spec sidebar-local-service-browser。右侧「本地服务」tab:输入 127.0.0.1:端口(含 localhost、[::1])即显示 DSH Host 机器上的该端口,经 Cockpit 跨机免 SSH 隧道。Host 在 DSH 同源 server 加 /dsh-local-service 代理、WebSocket 入口与 index 历史守卫(tapIndex);请求须有 DSH 会话且 Sec-Fetch-Site 同源,只连 Host 回环并排除 DSH 端口。信任面:被代理页面与 DSH 同源,可调用 DSH API(D9),只开信任的服务;代理 cookie 会被浏览器发往你电脑同一回环主机的其它本机服务(D4 残余风险)。已知例外:Worker、嵌套 iframe、未受控时 window.stop 前已解析的脚本;跨文档后退先向 DSH 同名路径发一次 GET。仅 Chromium;需 DSH>=0.3.0-rc.1 且 <0.4.0-0,依赖 better-sidebar(缺失不激活)。升级复核 HTTP 与 WebSocket 的 owner Peer、登录撤销时关闭隧道、来源校验、tapIndex 顺序、fallback 行为和 registerTab。回滚:enabled:false → dsh build → 重启;残留 SW 见包 README。'
   # 自研(remote):驾驶舱桥接 — DSH web 客户端上报会话点击给本机 dsh-cockpit
   - id: dsh-cockpit-bridge
     type: package

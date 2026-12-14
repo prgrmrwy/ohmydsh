@@ -24,7 +24,7 @@
 dsh plugin --profile web add dsh-host-browsing
 ```
 
-需要 DSH `>=0.2.2-rc.1`、`dsh-better-sidebar` 插件和 Chromium 系浏览器。
+需要 DSH `>=0.3.0-rc.1 <0.4.0-0`、`dsh-better-sidebar` 插件和 Chromium 系浏览器。
 
 ## 使用
 
@@ -37,7 +37,9 @@ dsh plugin --profile web add dsh-host-browsing
 
 ## 安全与限制
 
-- 被代理页面与 DSH 同源：只打开你信任的服务。每个请求都需要 DSH 会话。
+- 被代理页面与 DSH 同源，请只打开你信任的服务。
+- 代理、服务列表和 Service Worker 脚本走 DSH 受保护的 HTTP 路由，要求 owner Peer，且 `Sec-Fetch-Site` 必须为 `same-origin` 或 `none`。受保护的 WebSocket 路由复用 DSH 的 Host 和 Origin 检查及准入的 owner Peer。DSH 撤销该浏览器登录时，代理会关闭客户端和上游 socket。浏览器在升级时不带 `Sec-Fetch-Site`。
+- 代理只转发目标专属 Cookie。DSH 启动令牌在 DSH 入口页交换。代理把 `Referer` 改写为上游来源，并保留 HTTP 的应用 `Authorization` 头。
 - 仅 Chromium；没有 `dsh-better-sidebar` 时不会注册任何东西。
 - Worker 和嵌套 iframe 发出的请求可能落到你自己电脑的回环地址。
 - 非 HTML 响应（JSON、文本、PDF）不会在 tab 中显示。
@@ -49,7 +51,7 @@ dsh plugin --profile web add dsh-host-browsing
 
 ## 开发
 
-在本目录运行 `npm run build && npm run typecheck && npm test`；`npm run test:browser` 需要本机 Chrome（`DSHLS_CHROME`）。
+在本目录运行 `npm run build && npm run typecheck && npm test`。Node 测试默认使用官方 WebServer、Connection 和内存 Cookie 校验器。将 `DSHLS_RUNTIME_DIR` 指向已安装的 `@deepseek-ai/dsh` 包目录，即可使用官方 Token provider，并运行撤销登录关闭 WebSocket 的回归测试。`npm run test:browser` 要求设置该运行体目录并提供本机 Chrome（`DSHLS_CHROME`）。
 
 ## 移除
 

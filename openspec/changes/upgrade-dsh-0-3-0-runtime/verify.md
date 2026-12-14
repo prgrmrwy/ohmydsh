@@ -142,6 +142,15 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - `DSH_PET_TOOLS_OFFICIAL_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-pet -- vitest run test/locus-{preset,child-preset-runtime,composition,project-read-guard,project-read-cwd}.test.ts` 通过 66/66。`locus-base` 与 `dsh-pet-executor` 明确关闭 `applyPatch`，`locus-child` 的 `edit: false` 也使它关闭。官方控制插件使用模拟子会话服务，核对执行器保留 `interrupt_agent`、按 `agent` 名称解析并对目标中止，以及配置关闭时工具消失。
 - `npm exec -w packages/dsh-pet -- vitest run test/locus-host-wiring.test.ts -t 'blank session|PTC|locked main|Agent Team|持久绑定读取'` 选中 6 项全过，其余 13 项未选。原生执行拒绝后挂的越权自有工具。模拟空会话预设选择事件，同一作用域切出执行器时解除补丁限制，切回时恢复。官方 PTC 注册表与模拟程序运行器驱动嵌套调用，执行器的自有补丁被拒、执行体零次，允许的读取探针成功。Locus 拒绝 `run_code` 入口。未执行任意用户程序。3.9 仍需复验停机 HTTP 与鉴权类型。
 
+## Web 准入和受控停机（3.9）
+
+- Node 24.22.3，两个包的 `npm -w packages/<包名> run typecheck` 通过。`DSHLS_RUNTIME_DIR="$P/bare/node_modules/@deepseek-ai/dsh" npm -w packages/dsh-host-browsing test` 最终通过 154/154，包括认证服务异常时 HTTP 和 WS 返回 503、零上游访问。相同环境指定 `DSHLS_CHROME` 指向限制外联的本地 Chromium，`npm exec -w packages/dsh-host-browsing -- vitest run --config vitest.browser.config.ts` 18 文件 60/60。
+- 在新临时 HOME 和独立 Web profile 加载官方 0.3.0-rc.1 base、web-app、本地 dsh-host-browsing 0.2.0 与 dsh-pet 0.3.0。通过官方入口登录 Chromium，索引 200 且历史守卫仅一份，实际注册并激活 SW，iframe 能显示回环上游标记。用匿名、带 Cookie 跨源、带 Cookie 同源缺 Sec-Fetch-Site、带 Cookie 同源且带该头依次请求，SW 脚本和代理各为 401/403/403/200，上游只收到一次探针请求。Pet 状态对应 401/403/200/200。WS 初版补声明 `connection.authentication` 后握手通过，但复审发现匿名路由在处理器内调用 `admit` 会错过官方 Token 的升级登记。新回归先复现撤销后既有连接未断，再改为 `auth: required` 并监听宿主传入的 Peer，移除手动准入及额外注入。Device Hub 用替身捕获官方 Token 的撤销 provider，实际签发、撤销账本和 Peer 均由官方插件执行。收到上游消息后撤销，两端在 1 秒内关闭，旧 Cookie 重试 401 且未再触达上游，重新登录后同一路由 101。重新构建并复跑 Chromium 与联合临时 Web，匿名、跨源、合法请求为 401/403/101，只有合法连接到达上游并收到回传标记。网络限制为应用层，未做网络命名空间隔离。
+- 同轮以真实启动器 `probePort` 核对自建临时进程 PID，`verifyStopProtocol` 确认 active，`preparePetStop` 完成后执行 `beforeSignal`、`resume` 再确认 active。空闲 Host 随后 SIGTERM 退出 0，私有描述已移除。除官方 `dsh web` 登录入口行外，本轮捕获的进程输出未回显入口令牌或浏览器认证 Cookie。未连接真实业务渠道。此项覆盖空闲进程，忙碌时的冻结、终止和恢复另由 Host 接线测试覆盖。
+
+- 启用 `DSH_TEST_OFFICIAL_RUNTIME="$P/bare"`、`DSH_PET_TOOLS_OFFICIAL_PACKAGE` 和 `DSH_PET_QA_OFFICIAL_PACKAGE`（后二者指向该安装的 `@deepseek-ai/dsh/package.json`），运行 `npm exec -w packages/dsh-pet -- vitest run --maxWorkers=4`。恢复测试夹具更新为 `listDescendants`、`rootOf` 和队列 `prompt`。首次全量断言通过但 React 调度器在 jsdom 释放后仍有 6 个未捕获异常，补测试根卸载和调度收尾后复跑，3647 通过、27 跳过、退出 0，包含 `loader-composition` 47/47 和 `locus-host-wiring` 19/19。模拟热重载仍会触发重复 `createRoot` 警告。
+- 复审后统一从 URL 对象取得停机入口的 `origin` 和 `host`，避免端口 80 与 Node 默认 Host 不一致。重新构建 Pet 并带官方认证运行 `locus-{stop-descriptor,stop-launcher-contract,stop-preparation,host-wiring}.test.ts`，45/45。80 与 34567 均验证生成和落盘，未实际监听 80。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
