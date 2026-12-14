@@ -39,7 +39,7 @@ English · [简体中文](README.zh.md)
 dsh plugin --profile web add dsh-magpie-connector
 ```
 
-Restart DSH and refresh the Web page. Inside [ohmydsh](https://github.com/prgrmrwy/ohmydsh) you can instead enable the local `dsh-magpie-connector` manifest entry and rebuild. Tested with DSH `0.2.0-rc.2`, Web UI, Node.js `>=22.19`.
+Restart DSH and refresh the Web page. Inside [ohmydsh](https://github.com/prgrmrwy/ohmydsh) you can instead enable the local `dsh-magpie-connector` manifest entry and rebuild. Connector 0.8.0 requires DSH `>=0.3.0-rc.1 <0.4.0-0`, Node.js `^24.22.3 || >=26.13.1` and React 19. For DSH 0.2.2-rc.1, keep Connector 0.7.7.
 
 > **0.3.0 BREAKING upgrade**: the single `dsh-magpie-connector` route is retired. Sessions and the default model saved on it no longer resolve; pick the model again from a `Magpie (…)` group. Routes that depend on the exact route id elsewhere (e.g. subagent routing, egress allowlists) must list the new `dsh-magpie-connector-<owner>` ids.
 
