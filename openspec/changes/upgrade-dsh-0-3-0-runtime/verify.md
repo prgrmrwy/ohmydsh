@@ -100,7 +100,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 - 2026-12-14 复核 [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 仍为 `440e3ab`，父提交 `7a006a5` 为 0.7.7。PR 和本地运行时源码相同。沿用其宿主范围和 `INVALID_TOOL_ARGUMENTS` 重试预期。按本仓约定保留 0.8.0、Node 与 React 19 要求、Cordis 开发范围及六个 DSH peer 的补充范围。
 - 本地用 `dsh-api-settings-controller` 的 `ModelController.catalog()` 替换旧 Session 接口。PR 自建的测试目录只调用 `listModels`，无法观察 `resolveModelInfo` 返回的推理选项或抛出的异常。使用官方投影验证可见模型的 low/high 档位与默认 high，单个归属方解析失败后仅该组退出目录及可路由列表，其余组仍可用。
-- 按用户要求先做单包验证。Node 24.22.3、DSH 0.3.0-rc.1、模拟网关，`npm -w packages/dsh-magpie-connector run typecheck`、`build`、`test` 均通过，93 个文件 670/670。尚未进行启动器之后的 Web 组合验收，未更改上游或发布。
+- 按用户要求先做单包验证。Node 24.22.3、DSH 0.3.0-rc.1、模拟网关，`npm -w packages/dsh-magpie-connector run typecheck`、`build`、`test` 均通过，93 个文件 670/670。未更改上游或发布。
+- 启动器通过后，以两个全新 HOME 各启动一次官方 base、web-app 与唯一的本地 Connector 0.8.0。独立随机回环端口，使用 Node TCP 与浏览器应用层出站限制、合成凭据和本地模拟网关，关闭模型自动命名。两轮设置接口匿名 401、认证 200。客户端和设置入口各一份，官方选择器显示 Codex、Claude、Routing 三组。隐藏同组一个模型并刷新后仍不可见，其他组保留。可选 low/high，默认 high。每轮只收到一次流式 Chat Completions 请求，模型和 high 与选择器一致，HTTP 200，页面显示预期回复，进程退出码 0。首次探针要求整条用户消息与标记全等，误拒带上下文的请求。改为检查用户内容中唯一合成标记后两次通过，未改产品。这里验证的是本地模拟网关，不涉及真实账户与计费。
 
 ## 工具链（3.1）
 
