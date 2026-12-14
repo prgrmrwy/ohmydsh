@@ -71,6 +71,32 @@ describe('setAccessMode (D8 step 4 CAS write)', () => {
     await expect(repo.setAccessMode({ expectedLocusId: 'locus-1', expectedRevision: 3 }, 'read-only', 'owner', 60)).resolves.toMatchObject({ revision: 4 })
   })
 
+  it('checks runtime absence inside the storage transaction after any transaction wait', async () => {
+    const domain = memoryDomain()
+    await domain.table('loci').put('oc_1', row())
+    const transact = domain.transaction!.bind(domain)
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const repo = new LocusRepositoryV20({
+      ...domain,
+      async transaction(body) {
+        entered.resolve()
+        await resume.promise
+        await transact(body)
+      },
+    })
+    let resident = false
+    const mutation = repo.setAccessMode({ expectedLocusId: 'locus-1', expectedRevision: 3 }, 'danger-full-access', 'owner', 60, () => {
+      if (resident) throw new LocusRefusalError('LOCUS_BUSY', 'Child returned during the transaction wait')
+    })
+    await entered.promise
+    resident = true
+    resume.resolve()
+
+    await expect(mutation).rejects.toMatchObject({ code: 'LOCUS_BUSY' })
+    expect(repo.getLocus('locus-1')).toEqual(row())
+  })
+
   it('refuses a stopped row with INVALID_REQUEST and leaves it unchanged', async () => {
     const { repo } = await seeded({ state: 'stopped', stoppedAt: 5 })
     const error = await repo.setAccessMode({ expectedLocusId: 'locus-1', expectedRevision: 3 }, 'danger-full-access', 'owner', 60).catch(e => e)

@@ -6,7 +6,6 @@ import {
   adaptLocusInboxPort,
   createLocusChildAdapter,
   LOCUS_CHILD_PROVIDER,
-  LOCUS_DELIVER_PROMPT_SYMBOL,
   LOCUS_BASE_TOOL_FILTER,
   LOCUS_SAFE_TOOL_FILTER,
   probeLocusChildPorts,
@@ -194,13 +193,9 @@ describe('generic locus child adapter', () => {
       expect.objectContaining({
         provider: LOCUS_CHILD_PROVIDER,
         label: '项目话题 child',
-        request: {
-          prompt: [{ type: 'text', text: 'initialize locus' }],
-          parent: live,
-          // The ceiling is the independent preset; a `toolFilter` field would
-          // be silently ignored by DSH 0.2.1.
-          agentPreset: LOCUS_CHILD_PRESET,
-        },
+        prompt: [{ type: 'text', text: 'initialize locus' }],
+        parent: live,
+        agentPreset: LOCUS_CHILD_PRESET,
         delivery: 'parent',
       }),
     )
@@ -783,60 +778,36 @@ describe('the measured symbol-keyed inbox adapter', () => {
     })
   })
 
-  it('fails closed when the host service has no queue symbol', () => {
+  it('requires both the official prompt API and lineage evidence', () => {
     expect(adaptLocusInboxPort({})).toBeUndefined()
-    expect(adaptLocusInboxPort(undefined)).toBeUndefined()
+    expect(adaptLocusInboxPort({ prompt: vi.fn() })).toBeUndefined()
+    expect(adaptLocusInboxPort({ prompt: vi.fn(), rootOf: vi.fn(), listDescendants: vi.fn() })).toBeDefined()
   })
 
-  it('prefers the runtime package helper over the symbol lookup', async () => {
-    const calls: unknown[] = []
-    const service = {
-      [LOCUS_DELIVER_PROMPT_SYMBOL]: async () => 'from-symbol',
+  it('takes verified image bytes through official prompt admission and rechecks the delivery fence', async () => {
+    const liveParent = { id: PARENT_ID, session: { id: PARENT_ID, header: { id: PARENT_ID } } } as LocusLiveParent
+    const attachment = { attachmentId: 'test-image', mediaType: 'image/png' } as never
+    const readImage = vi.fn(async () => ({ ref: attachment, data: Uint8Array.of(1, 2, 3) }))
+    const prompt = vi.fn(async () => ({ messageId: 'queue-receipt' }))
+    const services: Record<string, unknown> = {
+      agents: { get: (id: string) => id === PARENT_ID ? liveParent : undefined },
+      attachments: { readImage },
+      sessionPersistence: { stat: async () => ({ header: { id: CHILD_ID, origin: 'subagent', parentSession: PARENT_ID } }) },
     }
-    // The runtime's own package owns the argument contract, so when the exact
-    // helper is supplied it must be used instead of the loose symbol call.
-    const port = adaptLocusInboxPort(service, async (...args: unknown[]) => {
-      calls.push(args)
-      return 'from-helper'
-    })
-
-    await expect(port!.queuePrompt(
-      parent(),
-      CHILD_ID,
-      [{ type: 'text', text: 'hello' }],
-      { kind: 'user' },
-      new AbortController().signal,
-    )).resolves.toBe('from-helper')
-    expect(calls[0]?.[0]).toBe(service)
-    expect(calls[0]?.[2]).toBe(CHILD_ID)
-  })
-
-  it('binds the process-stable queue symbol without importing DSH internals', async () => {
-    const calls: unknown[] = []
-    const service = {
-      [LOCUS_DELIVER_PROMPT_SYMBOL]: async (...args: unknown[]) => {
-        calls.push(args)
-        return 'message-symbol'
-      },
-    }
-    const port = adaptLocusInboxPort(service)
-    expect(port).toBeDefined()
-    const result = await port!.queuePrompt(
-      parent(),
-      CHILD_ID,
-      [{ type: 'text', text: 'hello' }],
-      { kind: 'user' },
-      new AbortController().signal,
-    )
-    expect(result).toBe('message-symbol')
-    expect(calls[0]).toEqual([
-      parent(),
-      CHILD_ID,
-      [{ type: 'text', text: 'hello' }],
-      { kind: 'user' },
-      expect.any(AbortSignal),
-       'queue',
-    ])
+    const inbox = adaptLocusInboxPort({
+      prompt, rootOf: () => liveParent,
+      listDescendants: async () => [{ id: CHILD_ID, parentId: PARENT_ID, depth: 1, kind: 'child', mode: 'continuable' }],
+    }, { get: name => services[name] })!
+    const signal = new AbortController().signal
+    const parts = [{ type: 'text', text: 'question' }, { type: 'image', attachment }] as const
+    await expect(inbox.queuePrompt(liveParent, CHILD_ID, parts, { kind: 'user' }, signal, () => false)).rejects.toThrow('binding changed')
+    expect(prompt).not.toHaveBeenCalled()
+    await expect(inbox.queuePrompt(liveParent, CHILD_ID, parts, { kind: 'user' }, signal, () => true)).resolves.toBe('queue-receipt')
+    expect(readImage).toHaveBeenCalledWith(attachment, signal)
+    expect(prompt).toHaveBeenCalledExactlyOnceWith({
+      childSessionId: CHILD_ID, delivery: 'queue', requestId: expect.any(String),
+      content: [{ type: 'text', text: 'question' }, { type: 'image', mediaType: 'image/png', data: 'AQID' }],
+    }, signal)
   })
 })
 
@@ -844,32 +815,67 @@ describe('probed host child seams', () => {
   function hostCtx(overrides: {
     readonly sessionController?: unknown
     readonly children?: readonly unknown[]
-    /** Literal capability marker from the runtime actually loaded. */
-    /** Whether `getProvider(LOCUS_CHILD_PROVIDER)` proves provider independence. */
+    readonly origin?: string
+    readonly insertionFailure?: 'conflict' | 'image-refusal'
     readonly independentContextProven?: boolean
-    /** Records the exact spec the bridge hands the runtime, for wire-shape tests. */
   } = {}) {
+    const main = { id: PARENT_ID, session: { id: PARENT_ID, header: { id: PARENT_ID } } }
+    const header = { id: CHILD_ID, parentSession: PARENT_ID, origin: overrides.origin ?? 'subagent' }
+    const child = { id: CHILD_ID, session: { id: CHILD_ID, header } }
+    const handlers = new Map<string, (value: unknown) => void>()
+    let live = false
     const services: Record<string, unknown> = {
-      // A resident parent, so a creation test exercises the capability gate
-      // rather than stopping at parent resolution.
-      agents: { get: (id: string) => (id === PARENT_ID ? parent() : undefined), resume: async () => undefined },
+      agents: { get: (id: string) => id === PARENT_ID ? main : id === CHILD_ID && live ? child : undefined, resume: async () => undefined },
+      sessionPersistence: { stat: async () => ({ header }) },
       subagents: {
-        startActivation: async () => ({ childId: SessionId(CHILD_ID), messageId: MessageId('message-1'), result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-        listChildren: async () => overrides.children ?? [],
+        startActivation: async () => {
+          live = true
+          handlers.get('subagent/start')?.({ id: CHILD_ID, parentSessionId: PARENT_ID, local: true, provider: 'spawn' })
+          if (overrides.insertionFailure === 'conflict') {
+            handlers.get('agent/inbox/inserted')?.({ agent: child, message: { id: 'unexpected', source: { kind: 'user' } } })
+          }
+          handlers.get('agent/inbox/inserted')?.({ agent: child, message: { id: 'message-1', source: { kind: 'agent-message', form: 'relay', senderSessionId: PARENT_ID } } })
+          if (overrides.insertionFailure) live = false
+          if (overrides.insertionFailure === 'image-refusal') {
+            throw Object.assign(new Error('late refusal'), { code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
+          }
+          return { childId: SessionId(CHILD_ID), messageId: MessageId('message-1'), result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
+        },
+        listDescendants: async () => overrides.children ?? [],
         getProvider: (name: string) =>
           overrides.independentContextProven === true && name === LOCUS_CHILD_PROVIDER
             ? { inheritsParentContext: false, capabilities: { agentPreset: true } }
             : undefined,
-        [LOCUS_DELIVER_PROMPT_SYMBOL]: async () => 'message-1',
+        rootOf: () => main,
+        prompt: async () => ({ messageId: 'message-1' }),
       },
       ...(overrides.sessionController === undefined
         ? {}
         : { sessionController: overrides.sessionController }),
     }
-    return { get: (name: string) => services[name], on: () => () => {} }
+    return { get: (name: string) => services[name], on: (name: string, callback: (value: unknown) => void) => {
+      handlers.set(name, callback)
+      return () => { handlers.delete(name) }
+    } }
   }
 
 
+
+  it.each(['conflict', 'image-refusal'] as const)('blocks retry after an unclaimed insertion (%s)', async insertionFailure => {
+    const ctx = hostCtx({ insertionFailure, independentContextProven: true })
+    const start = vi.spyOn(ctx.get('subagents') as { startActivation(): Promise<unknown> }, 'startActivation')
+    const probe = probeLocusChildPorts(ctx)
+    if (!probe.available) throw new Error(probe.diagnostic)
+    const adapter = createLocusChildAdapter(probe.ports)
+    const result = await adapter.createChild({ childId: CHILD_ID, parentSessionId: PARENT_ID, label: 'child',
+      prompt: [{ type: 'text', text: 'question' }, { type: 'image', attachment: {
+        attachmentId: 'image' as never, mediaType: 'image/png', bytes: 8, width: 1, height: 1,
+      } }],
+    })
+    expect(result).toMatchObject({ ok: false, reason: 'child-create-failed' })
+    expect(start).toHaveBeenCalledTimes(1)
+    adapter.dispose()
+  })
 
   it('resumes the main session through the session controller, not a bare resume', async () => {
     const resolveAgent = vi.fn(() => ({ agent: parent() }))
@@ -940,19 +946,13 @@ describe('probed host child seams', () => {
       unmarked.available ? unmarked.ports.subagent.getProvider!(LOCUS_CHILD_PROVIDER) : 'unavailable',
     ).toBeUndefined()
 
-    // No such method on the loaded runtime at all: the port omits it entirely
-    // rather than fabricating any stand-in, matching other optional seam
-    // adapters.
     const noMethod = probeLocusChildPorts({
-      get: (name: string) => (name === 'subagents'
-        ? {
-          startActivation: async () => ({ childId: SessionId(CHILD_ID), messageId: MessageId('message-1'), result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-          [LOCUS_DELIVER_PROMPT_SYMBOL]: async () => 'm',
-        }
-        : name === 'agents' ? { get: () => undefined, resume: async () => undefined } : undefined),
+      get: (name: string) => name === 'subagents'
+        ? { startActivation: vi.fn() }
+        : name === 'agents' ? { get: vi.fn(), resume: vi.fn() } : undefined,
       on: () => () => {},
     })
-    expect(noMethod.available && noMethod.ports.subagent.getProvider).toBeUndefined()
+    expect(noMethod).toEqual({ available: false, diagnostic: 'subagent-service-unavailable' })
   })
 
   it('creates through the official runtime without compat markers', async () => {
@@ -981,32 +981,19 @@ describe('probed host child seams', () => {
     })).resolves.toEqual({ ok: false, reason: 'independent-context-unproven' })
   })
 
-  it('accepts a persisted child only when it is a continuable child', async () => {
-    const cases = [
-      { row: { id: CHILD_ID, kind: 'child', mode: 'continuable' }, adopted: true },
-      // Diagnostics and one-shot runs appear in the same listing and carry an
-      // id too; adopting one would bind a locus to a child that can never
-      // take another turn.
-      { row: { id: CHILD_ID, kind: 'diagnostic', mode: 'continuable' }, adopted: false },
-      { row: { id: CHILD_ID, kind: 'child', mode: 'one-shot' }, adopted: false },
-      // A runtime that reports neither field is accepted on id alone, which
-      // is all the evidence it offers.
-      { row: { id: CHILD_ID, kind: 'child', mode: 'continuable' }, adopted: true },
-      // DSH 0.2.0 `listChildren` returns the parent CATALOG
-      // (`SubagentCatalogEntry`: id, createdAt, mode, label) with no `kind`;
-      // diagnostics are no longer mixed into this listing. The continuable
-      // mode is the proof there.
-      { row: { id: CHILD_ID, createdAt: 1, mode: 'continuable', label: 'locus' }, adopted: true },
-      { row: { id: CHILD_ID, createdAt: 1, mode: 'one-shot' }, adopted: false },
-      { row: { id: CHILD_ID, createdAt: 1, mode: 'unknown' }, adopted: false },
-    ] as const
-
-    for (const { row, adopted } of cases) {
-      const probe = probeLocusChildPorts(hostCtx({ children: [row] }))
-      const found = probe.available
-        ? await probe.ports.proof?.findChild(PARENT_ID, CHILD_ID)
-        : undefined
-      expect(found === undefined).toBe(!adopted)
+  it('requires a continuable direct child catalog row and the official delegation header', async () => {
+    const direct = { id: CHILD_ID, kind: 'child', mode: 'continuable', parentId: PARENT_ID, depth: 1 }
+    const find = (children: readonly unknown[], origin?: string) => {
+      const probe = probeLocusChildPorts(hostCtx({ children, ...(origin === undefined ? {} : { origin }) }))
+      if (!probe.available) throw new Error(probe.diagnostic)
+      return probe.ports.proof!.findChild(PARENT_ID, CHILD_ID)
     }
+    await expect(find([direct])).resolves.toEqual({ parentSessionId: PARENT_ID, childSessionId: CHILD_ID })
+    await expect(find([])).resolves.toBeUndefined()
+    for (const row of [
+      { ...direct, kind: 'diagnostic' }, { ...direct, mode: 'one-shot' },
+      { ...direct, parentId: 'session-other', depth: 2 }, { ...direct, parentId: undefined },
+    ]) await expect(find([row])).rejects.toThrow('catalog evidence')
+    await expect(find([direct], 'side')).rejects.toThrow('delegation')
   })
 })

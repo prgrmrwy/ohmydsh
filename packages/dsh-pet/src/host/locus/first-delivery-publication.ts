@@ -98,7 +98,7 @@ export function createFirstDeliveryPublication(ports: {
       },
       async recoveryDebt(childSessionId) {
         ports.firstPrompts.retire(childSessionId)
-        await ports.repository.revertFirstDelivery({ ...identity(), executionId, recoveryDebt: true })
+        await ports.repository.revertFirstDelivery({ ...identity(), ...issued(), recoveryDebt: true })
       },
       async retryText(childSessionId) {
         // A refusal after a real claim is not pre-prompt proof (「已接受或认领的图片拒绝不重放」).
@@ -112,7 +112,7 @@ export function createFirstDeliveryPublication(ports: {
         } catch (error) {
           // The handoff is now uncertain: leave debt rather than authorize another start.
           try {
-            await ports.repository.revertFirstDelivery({ ...identity(), executionId, recoveryDebt: true })
+            await ports.repository.revertFirstDelivery({ ...identity(), ...issued(), recoveryDebt: true })
           } catch { /* Publication stays fail-closed if even the debt cannot persist. */ }
           throw error
         } finally {

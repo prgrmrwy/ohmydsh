@@ -45,7 +45,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import nodePath from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyLocusInheritedToolCeiling,
   createLocusChildAdapter,
@@ -57,6 +57,7 @@ import {
   LOCUS_FULL_ACCESS_TOOL_NAMES,
 } from '../src/host/locus/composition.js'
 import { LOCUS_BASE_PRESET, LOCUS_CHILD_PRESET } from '../src/host/locus/preset.js'
+import { createLocusTurnObserver, type LocusInboxClaim } from '../src/host/locus/turn-observer.js'
 
 const REPO = nodePath.resolve(import.meta.dirname, '../../..')
 
@@ -93,6 +94,7 @@ function stub(name: string) {
 class RecordingAdapter extends LlmAdapter {
   /** `tools` is what the request carried; `transcript` tells whose request it is. */
   readonly requests: { readonly tools: string[]; readonly transcript: string }[] = []
+  readonly block = new Map<string, Promise<void>>()
   /** Requests for the child prompts only (the parent wakes on the settlement notice and asks too). */
   forPrompt(text: string): { readonly tools: string[] }[] {
     return this.requests.filter(request => request.transcript.includes(`"text":"${text}"`) && !request.transcript.includes('Background subagent'))
@@ -101,7 +103,11 @@ class RecordingAdapter extends LlmAdapter {
     return { provider, id: model, name: model }
   }
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    this.requests.push({ tools: (options.tools ?? []).map(tool => tool.name).sort(), transcript: JSON.stringify(options.messages ?? []) })
+    const transcript = JSON.stringify(options.messages ?? [])
+    this.requests.push({ tools: (options.tools ?? []).map(tool => tool.name).sort(), transcript })
+    for (const [marker, gate] of this.block) {
+      if (transcript.includes(`"text":"${marker}"`)) await gate
+    }
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: 'ok' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } }
@@ -109,7 +115,7 @@ class RecordingAdapter extends LlmAdapter {
   }
 }
 
-describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
+describe('Locus child lifecycle and tool ceiling on the official 0.3 runtime', () => {
   const cleanups: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -259,7 +265,7 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
     // 0.2.1 runtime (with working-directory installed) the child's first claim is
     // the Pet-queued prompt alone — no `working-directory` notice appears unless
     // the directory changes, and `subagent-settled` goes to the PARENT's inbox.
-    expect(w.claimKinds.filter(claim => claim.id === childId).map(claim => claim.kind)).toEqual(['user'])
+    expect(w.claimKinds.filter(claim => claim.id === childId).map(claim => claim.kind)).toEqual(['agent-message'])
     expect(w.claimKinds.filter(claim => claim.id === w.parentId).map(claim => claim.kind)).toContain('subagent-settled')
 
     // The child unloads once its first activation settles, so everything about
@@ -277,7 +283,7 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
 
     // Release the resident activation (compensation port), then queue a prompt:
     // the runtime cold-resumes the child from its persisted descriptor.
-    await w.ports.compensation!.drainChildren(w.parent, [childId] as never)
+    await w.ports.compensation!.release({ parent: w.parent, childId, signal: new AbortController().signal })
     await w.ports.inbox!.queuePrompt(w.parent, childId, [{ type: 'text', text: 'second' }], { kind: 'user' }, new AbortController().signal)
     await settle(w.adapter, 'second')
 
@@ -289,6 +295,122 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
     expect(resumed.preset).toBe(LOCUS_CHILD_PRESET)
     expect(attestLocusComposition(resumed.names, 'safe')).toMatchObject({ ok: true, leaks: [] })
     expect(w.adapter.forPrompt('second')[0]!.tools).toEqual(OLD_SAFE)
+  })
+
+  it('correlates the first relay, then cold-resumes and queues a busy-time user message on the next turn', async () => {
+    const w = await world({ hostCeiling: true, tier: () => 'safe' })
+    const childId = 'locus-queue-entry'
+    w.children.add(childId)
+    const gate = Promise.withResolvers<void>()
+    w.adapter.block.set('cold-wake-marker', gate.promise)
+    const claims: (LocusInboxClaim & { rpcId?: string })[] = []
+    const firstDelivery = {
+      deliveryId: 'first-delivery', executionId: 'first-execution',
+      correlation: { endpoint: { chatId: 'entry' }, locusId: 'locus-queue', sessionId: childId },
+    }
+    const turns = createLocusTurnObserver({
+      onClaimed: listener => w.ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+        if (agent.id !== childId) return
+        const claim = {
+          childSessionId: childId, messageId: message.id, turn, sourceKind: message.source.kind,
+          initialRelay: w.ports.isInitialRelay!(agent, message.id),
+          rpcId: message.source.kind === 'user' ? message.source.rpcId : undefined,
+        }
+        claims.push(claim)
+        listener(claim)
+      }),
+      onTurnEnd: listener => w.ctx.on('session/event', (session, event) => {
+        if (session.id === childId && event.type === 'turn/end') listener({ childSessionId: childId, turn: event.data.turn, outcome: 'completed' })
+      }),
+      lookup: { find: () => undefined, findInitialRelay: () => firstDelivery },
+    })
+    const routed: string[] = []
+    turns.subscribe(event => { if (event.phase === 'started') routed.push(event.deliveryId) })
+    const prompt = vi.spyOn(w.ctx.subagents, 'prompt')
+    const sendMessage = vi.spyOn(w.ctx.subagents, 'sendMessage')
+    try {
+      const receipt = await w.adapterPort.createChild({ parentSessionId: w.parentId, childId, label: 'entry', prompt: [{ type: 'text', text: 'first-relay-marker' }] })
+      expect(receipt).toMatchObject({ ok: true, created: true })
+      expect(claims[0]).toMatchObject({ messageId: receipt.ok ? receipt.messageId : '', sourceKind: 'agent-message', initialRelay: true })
+      expect(routed).toEqual([firstDelivery.deliveryId])
+      const firstAgent = w.ctx.agents.get(SessionId(childId))
+      await vi.waitFor(() => expect(w.ctx.agents.get(SessionId(childId))).toBeUndefined())
+
+      const cold = await w.adapterPort.queuePrompt({ text: 'cold-wake-marker' })
+      expect(cold).toMatchObject({ ok: true })
+      await settle(w.adapter, 'cold-wake-marker')
+      const recovered = w.ctx.agents.get(SessionId(childId))!
+      expect(recovered).toBeDefined()
+      expect(recovered).not.toBe(firstAgent)
+      expect(w.ctx.subagents.rootOf(recovered)).toBe(w.parent)
+      await expect(w.ports.compensation!.release({ parent: w.parent, childId, signal: new AbortController().signal })).rejects.toThrow('current owned instance')
+      expect(w.ctx.agents.get(SessionId(childId))).toBe(recovered)
+
+      const next = await w.adapterPort.queuePrompt({ text: 'next-user-marker' })
+      expect(next).toMatchObject({ ok: true })
+      if (!next.ok || !cold.ok) throw new Error('expected both queue receipts')
+      expect(recovered.inbox.nextTurn.map(message => message.id)).toEqual([next.messageId])
+      expect(recovered.inbox.nextStep).toHaveLength(0)
+      expect(claims.some(claim => claim.messageId === next.messageId)).toBe(false)
+      gate.resolve()
+      await vi.waitFor(() => expect(claims.find(claim => claim.messageId === next.messageId)).toMatchObject({ sourceKind: 'user', initialRelay: false, rpcId: expect.any(String) }))
+      const coldClaim = claims.find(claim => claim.messageId === cold.messageId)!
+      const nextClaim = claims.find(claim => claim.messageId === next.messageId)!
+      expect(coldClaim.sourceKind).toBe('user')
+      expect(nextClaim.turn).toBe(coldClaim.turn + 1)
+      expect(prompt.mock.calls.map(([request]) => [request.delivery, request.requestId])).toEqual([
+        ['queue', coldClaim.rpcId], ['queue', nextClaim.rpcId],
+      ])
+      expect(nextClaim.rpcId).not.toBe(coldClaim.rpcId)
+      expect(sendMessage).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      turns.dispose()
+    }
+  })
+
+  it('disposes a fresh current activation using its receipt while leaving its live sibling alone', async () => {
+    const w = await world({ hostCeiling: true, tier: () => 'safe' })
+    const gate = Promise.withResolvers<void>()
+    const siblingGate = Promise.withResolvers<void>()
+    w.adapter.block.set('release-target-marker', gate.promise)
+    w.adapter.block.set('release-sibling-marker', siblingGate.promise)
+    const start = async (id: string, marker: string) => {
+      w.children.add(id)
+      const adapter = createLocusChildAdapter(w.ports)
+      try {
+        expect(await adapter.createChild({ childId: id, parentSessionId: w.parentId, label: id, prompt: [{ type: 'text', text: marker }] })).toMatchObject({ ok: true })
+      } finally {
+        adapter.dispose()
+      }
+      await settle(w.adapter, marker)
+      return w.ctx.agents.get(SessionId(id))!
+    }
+    try {
+      const sibling = await start('release-sibling', 'release-sibling-marker')
+      const target = await start('release-target', 'release-target-marker')
+      const release = w.ports.compensation!.release.bind(w.ports.compensation)
+      const signal = new AbortController().signal
+      await expect(release({ parent: { ...w.parent }, childId: target.id, signal })).rejects.toThrow('parent is no longer current')
+      expect(w.ctx.agents.get(target.id)).toBe(target)
+      const pending = await w.ports.inbox!.queuePrompt(w.parent, target.id, [{ type: 'text', text: 'pending-user-marker' }], { kind: 'user' }, signal)
+      await expect(release({ parent: w.parent, childId: target.id, signal })).rejects.toThrow('pending input')
+      expect(target.inbox.nextTurn.map(message => message.id)).toEqual([pending])
+      gate.resolve()
+      await vi.waitFor(() => expect(w.ctx.agents.get(target.id)).toBeUndefined())
+
+      const disposeGate = Promise.withResolvers<void>()
+      w.adapter.block.set('dispose-marker', disposeGate.promise)
+      const disposable = await start('disposable-target', 'dispose-marker')
+      const closing = release({ parent: w.parent, childId: disposable.id, signal })
+      disposeGate.resolve()
+      await closing
+      expect(w.ctx.agents.get(disposable.id)).toBeUndefined()
+      expect(w.ctx.agents.get(sibling.id)).toBe(sibling)
+    } finally {
+      gate.resolve()
+      siblingGate.resolve()
+    }
   })
 
   it('spec Scenario "冷恢复保留独立历史"', async () => {
@@ -307,7 +429,7 @@ describe('locus child tool ceiling on the official 0.2.1 runtime', () => {
     expect(w.adapter.requests.some(request => request.transcript.includes('Background subagent'))).toBe(true)
 
     // Host restart in miniature: release the resident child, then wake it again.
-    await w.ports.compensation!.drainChildren(w.parent, [childId] as never)
+    await w.ports.compensation!.release({ parent: w.parent, childId, signal: new AbortController().signal })
     await w.ports.inbox!.queuePrompt(w.parent, childId, [{ type: 'text', text: 'history-second' }], { kind: 'user' }, new AbortController().signal)
     const deadlineSecond = Date.now() + 10_000
     const resumedRequests = () => w.adapter.requests.filter(request => request.transcript.includes('"text":"history-second"'))

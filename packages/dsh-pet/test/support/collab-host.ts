@@ -4,9 +4,8 @@
  * temp-dir file store — never a hand-written kernel double
  * (docs/architecture/dsh-plugin-integration-pitfalls.md §7).
  *
- * Only the surfaces dsh-collab touches are provided. Sessions are either live
- * (an Agent object published under `agents.get`) or absent; nothing here can
- * resume a session, and `counts.resolveAgent` proves it was never asked to.
+ * Only the surfaces dsh-collab touches are provided. Unloading a live Agent
+ * leaves its persisted header discoverable, but the fixture cannot resume it.
  */
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,8 +30,9 @@ export interface CollabWorld {
   readonly tools: ReadonlyMap<string, any>
   /** Publish a live ordinary or child session. */
   session(id: string, header?: Record<string, unknown>): FakeAgent
-  /** Drop a session from the live map (unloaded / replaced). */
+  /** Unload a live session and retain its persisted header. */
   unload(id: string): void
+  archive(id: string): void
   /** Call a dsh-collab tool as an exact Agent object. */
   call(agent: unknown, name: string, args: Record<string, unknown>): Promise<any>
   stop(): Promise<void>
@@ -42,6 +42,8 @@ export async function openCollabWorld(config: { readonly denySessionIds?: readon
   const parent = await realpath(tmpdir())
   const root = await mkdtemp(join(parent, 'pet-collab-'))
   const live = new Map<string, FakeAgent>()
+  const headers = new Map<string, FakeAgent['session']['header']>()
+  const archivedSessionIds: string[] = []
   const counts = { resolveAgent: 0, followup: 0 }
   const tools = new Map<string, any>()
   const services = new Map<string, unknown>()
@@ -51,20 +53,30 @@ export async function openCollabWorld(config: { readonly denySessionIds?: readon
     session: { id, header: { id, cwd: join(root, 'work', id), ...header } },
     followup: () => { counts.followup += 1 },
   })
+  services.set('subagents', {
+    rootOf(agent: FakeAgent) {
+      // This fixture has no runtime activations for its synthetic child sessions.
+      if (live.get(agent.id) !== agent || agent.session.header.origin === 'subagent') {
+        throw new Error('no live subagent tree root')
+      }
+      return agent
+    },
+  })
   const ctx: any = {
     tools: { register(tool: any) { tools.set(tool.name, tool); return () => { tools.delete(tool.name) } } },
     provide: (name: string, value: unknown) => { services.set(name, value); const d = () => { services.delete(name) }; effects.push(d); return d },
-    agents: { get: (id: string) => live.get(id), isOwnedBy: () => false },
+    get: (name: string) => services.get(name),
+    agents: { get: (id: string) => live.get(id) },
     sessions: { get: (id: string) => live.get(id)?.session },
     sessionQuery: {
-      listSessions: async () => [...live.values()].map(agent => ({ header: agent.session.header, live: true, persisted: true })),
+      listSessions: async () => [...headers].map(([id, header]) => ({ header, live: live.has(id), persisted: true })),
       observeSession: () => { throw new Error('content observation forbidden') },
     },
     sessionController: {
       resolveAgent: async () => { counts.resolveAgent += 1; return { error: { code: 'not_found' } } },
       inspect: () => { throw new Error('inspect forbidden') },
     },
-    workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+    workspaceRegistry: { archivedSessionIds, list: () => [] },
     on: () => () => {},
     effect: (fn: () => unknown) => { effects.push(fn() as () => unknown) },
     fiber: {},
@@ -75,8 +87,14 @@ export async function openCollabWorld(config: { readonly denySessionIds?: readon
   if (service === undefined) throw new Error('dshCollab was not provided')
   return {
     root, service, live, counts, tools,
-    session(id, header = {}) { const agent = makeAgent(id, header); live.set(id, agent); return agent },
+    session(id, header = {}) {
+      const agent = makeAgent(id, header)
+      live.set(id, agent)
+      headers.set(id, agent.session.header)
+      return agent
+    },
     unload(id) { live.delete(id) },
+    archive(id) { archivedSessionIds.push(id); live.delete(id) },
     async call(agent, name, args) {
       const tool = tools.get(name)
       if (!tool) throw new Error(`tool ${name} not registered`)

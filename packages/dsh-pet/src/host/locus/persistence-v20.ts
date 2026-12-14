@@ -217,13 +217,14 @@ class Staged {
   }
 
   /** Commit every staged write as one transaction; refuse when the medium cannot. */
-  async flush(domain: LocusDomain): Promise<void> {
+  async flush(domain: LocusDomain, beforeCommit?: () => void): Promise<void> {
     if (this.writes.size === 0) return
     if (domain.supportsTransaction !== true || typeof domain.transaction !== 'function') {
       refuse('INVALID_REQUEST', 'atomic locus transactions are unavailable on this storage medium')
     }
     const writes = this.writes
     await domain.transaction!(tx => {
+      beforeCommit?.()
       for (const [name, map] of writes) {
         for (const [key, value] of map) {
           if (value === DELETED) tx.delete(name, key)
@@ -262,11 +263,11 @@ export class LocusRepositoryV20 implements LocusRepositoryPortV20 {
   }
 
   /** Run `body` against a staged overlay and commit it all or nothing. */
-  private mutate<T>(body: (staged: Staged) => T): Promise<T> {
+  private mutate<T>(body: (staged: Staged) => T, beforeCommit?: () => void): Promise<T> {
     return this.enqueue(async () => {
       const staged = new Staged(this.domain)
       const result = body(staged)
-      await staged.flush(this.domain)
+      await staged.flush(this.domain, beforeCommit)
       return result
     })
   }
@@ -635,6 +636,7 @@ export class LocusRepositoryV20 implements LocusRepositoryPortV20 {
       const { endpoint, locusId, sessionId } = input.correlation
       if (current.locusId !== locusId || current.sessionId !== sessionId || endpointKeyV20(current.endpoint) !== endpointKeyV20(endpoint)) return false
       if (current.status === 'failed' && current.dispatchFailure !== undefined) return true
+      if (this.hasFirstDeliveryRecoveryDebt(locusId)) return false
       if (current.status !== 'accepted' && current.status !== 'queued' && current.status !== 'current') return false
       if (current.status === 'queued') {
         if (input.executionId === undefined || current.executionId !== input.executionId) return false
@@ -894,7 +896,8 @@ export class LocusRepositoryV20 implements LocusRepositoryPortV20 {
    * - retryText: rotate; THIS Delivery is retargeted to the new sessionId,
    *   unsettled, marked imageRouteRejected.
    * - recoveryDebt: no rotation; the publication operation is left needs-recovery,
-   *   which hasFirstDeliveryRecoveryDebt reports.
+   *   which hasFirstDeliveryRecoveryDebt reports. A pre-publication debt has
+   *   no cataloged resource proof and requires manual reconciliation.
    */
   revertFirstDelivery(input: LocusFirstDeliveryIdentityV20 & {
     readonly executionId?: string
@@ -1312,7 +1315,7 @@ export class LocusRepositoryV20 implements LocusRepositoryPortV20 {
    * the caller holds the acquisition. A row whose state is stopped or invalid
    * is refused with INVALID_REQUEST.
    */
-  setAccessMode(fence: LocusRowFenceV20, mode: LocusAccessModeV20, grantedBy: string, now: number): Promise<LocusRowV20> {
+  setAccessMode(fence: LocusRowFenceV20, mode: LocusAccessModeV20, grantedBy: string, now: number, assertExited?: () => void): Promise<LocusRowV20> {
     return this.mutate(staged => {
       const row = fencedRow(this.loci(staged), fence)
       if (row.state === 'stopped' || row.state === 'invalid') {
@@ -1322,7 +1325,7 @@ export class LocusRepositoryV20 implements LocusRepositoryPortV20 {
       const next = { ...kept, accessMode: mode, grantedBy, revision: row.revision + 1, updatedAt: now } as LocusRowV20
       staged.put('loci', endpointKeyV20(next.endpoint), next)
       return next
-    })
+    }, assertExited)
   }
 
   /**

@@ -84,7 +84,7 @@ function world(options: {
       resume: async () => undefined,
     },
     subagent: {
-      startActivation: spec => runtime.startActivation(spec as never),
+      startActivation: spec => runtime.startActivation({ ...spec, request: spec } as never),
       getProvider: name => runtime.getProvider(name),
     },
   }
@@ -198,6 +198,17 @@ describe('回调内发布后创建被拒时回滚', () => {
     repo.accept('delivery-2')
     expect(await creator.create(request('delivery-2'))).toMatchObject({ ok: true, childSessionId: 'session-reserved-1' })
     expect(repo.row).toMatchObject({ state: 'active', sessionId: 'session-reserved-1', revision: 2 })
+  })
+
+  it('preserves recovery debt after publication already committed the reservation', async () => {
+    const { runtime, creator, repo, request, staging } = world()
+    repo.accept('delivery-1')
+    runtime.failAfterCreated = Object.assign(new Error('still live'), { code: 'LOCUS_ACTIVATION_CLEANUP_UNPROVEN' })
+    await expect(creator.create(request('delivery-1'))).resolves.toEqual({ ok: false, reason: 'rollback-failed', retryable: false })
+    expect(staging.activeCount).toBe(0)
+    expect(repo.calls).toEqual(['publishFirstDelivery', 'revertFirstDelivery:debt'])
+    expect(repo.debt).toBe(true)
+    expect(repo.row.sessionId).toBe('session-reserved-0')
   })
 
   it('reports an incomplete rollback instead of claiming a clean failure', async () => {

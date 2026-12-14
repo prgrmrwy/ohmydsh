@@ -8,7 +8,7 @@
  * concerns.
  *
  * The DSH operations are ports.  A host composition may adapt its concrete
- * `ctx.agents`, `ctx.subagents`, symbol-keyed inbox, and lifecycle event to
+ * `ctx.agents`, `ctx.subagents.prompt`, and lifecycle events to
  * these ports; a missing or throwing port is an unavailable operation, never a
  * reason for this adapter to guess, create a replacement identity, or notify a
  * parent.  In particular, a settlement event is an **activation lifecycle**
@@ -18,6 +18,10 @@
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SubagentRuntime } from '@deepseek-ai/dsh-subagent'
+import { adaptLocusInboxPort, createLocusActivationPorts, LOCUS_ACTIVATION_CLEANUP_UNPROVEN } from './subagent-runtime.js'
+
+export { adaptLocusInboxPort } from './subagent-runtime.js'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionId as BrandedSessionId } from '@deepseek-ai/dsh-session'
 import { LOCUS_SAFE_TOOL_NAMES, LOCUS_FULL_ACCESS_TOOL_NAMES } from './composition.js'
@@ -117,7 +121,7 @@ export interface LocusSubagentActivation {
 
 /**
  * The managed-child creation operation, exactly as the OFFICIAL runtime offers
- * it (`SubagentRuntime.startActivation`, DSH 0.2.1). There is no silent
+ * it (`SubagentRuntime.startActivation`, DSH 0.3). There is no silent
  * settlement, no idle creation, no explicit context mode and no borrowed child
  * Session. There is also no per-request tool filter: the child's tool ceiling
  * is the independent `agentPreset` it is started with.
@@ -126,13 +130,11 @@ export interface LocusSubagentPort {
   startActivation(spec: {
     readonly provider: string
     readonly label: string
-    readonly childId?: SessionId
-    readonly request: {
-      readonly prompt: LocusContentBlock[]
-      readonly parent: LocusLiveParent
-      /** Independent preset; persisted by the runtime and mounted again on cold resume. */
-      readonly agentPreset: string
-    }
+    readonly childId: SessionId
+    readonly prompt: LocusContentBlock[]
+    readonly parent: LocusLiveParent
+    /** Independent preset; persisted by the runtime and mounted again on cold resume. */
+    readonly agentPreset: string
     readonly signal: AbortSignal
     /** `parent`: settlement notifies the parent session. `caller`: result only. */
     readonly delivery: 'parent' | 'caller'
@@ -155,7 +157,7 @@ export interface LocusInboxSource {
   readonly kind: 'user'
 }
 
-/** The child inbox operation, already adapted away from symbol-keyed DSH APIs. */
+/** The official child prompt queue, adapted to the Locus delivery identity. */
 export interface LocusInboxPort {
   queuePrompt(
     parent: LocusLiveParent,
@@ -163,6 +165,7 @@ export interface LocusInboxPort {
     prompt: readonly LocusContentBlock[],
     source: LocusInboxSource,
     signal: AbortSignal,
+    fenceBeforeQueue?: () => boolean | PromiseLike<boolean>,
   ): Promise<import('@deepseek-ai/dsh-llm').MessageId>
 }
 
@@ -178,18 +181,6 @@ export interface LocusChildCompensationRequest {
 /** Release an unpublished or otherwise abandoned child activation. */
 export interface LocusChildCompensationPort {
   release(request: LocusChildCompensationRequest): Promise<void>
-}
-
-/**
- * Compatibility shape for a host adapter that exposes the measured DSH name.
- * It is accepted by {@link createLocusChildAdapter} but not required of
- * controller/channel callers.
- */
-export interface LocusChildDrainPort {
-  drainChildren(
-    parent: LocusLiveParent,
-    childIds: readonly string[],
-  ): Promise<void>
 }
 
 /**
@@ -238,7 +229,9 @@ export interface LocusChildPorts {
   readonly subagent: LocusSubagentPort
   /** Omit when this Host does not expose a child inbox; queue then fails closed. */
   readonly inbox?: LocusInboxPort
-  readonly compensation?: LocusChildCompensationPort | LocusChildDrainPort
+  readonly compensation?: LocusChildCompensationPort
+  /** Recognize the inbox UUID observed during this instance's official first relay. */
+  readonly isInitialRelay?: (agent: unknown, messageId: string) => boolean
   /** Required for safe adoption; create/queue may still operate without it. */
   readonly proof?: LocusChildProofPort
   readonly settlement?: LocusChildSettlementPort
@@ -325,6 +318,7 @@ export type LocusChildFailureReason =
   | 'inbox-failed'
   | 'image-route-unsupported'
   | 'image-route-cleanup-unproven'
+  | 'child-cleanup-unproven'
   | 'inbox-message-id-invalid'
   | 'compensation-unavailable'
   | 'compensation-failed'
@@ -892,15 +886,10 @@ export class LocusChildAdapter {
         provider: input.provider ?? DEFAULT_CHILD_PROVIDER,
         label: input.label,
         childId: SessionId(input.childId),
-        request: {
-          prompt: [...input.prompt],
-          parent: parentResult.parent,
-          // The tool ceiling. DSH 0.2.1 has no per-request tool filter (and
-          // ignores one silently), so the child is started on its own
-          // independent preset; the runtime persists the selection and mounts
-          // it again on every cold resume.
-          agentPreset: LOCUS_CHILD_PRESET,
-        },
+        prompt: [...input.prompt],
+        parent: parentResult.parent,
+        // The runtime persists this tool ceiling and mounts it on cold resume.
+        agentPreset: LOCUS_CHILD_PRESET,
         signal,
         // `parent` is what the earlier runtime always did: when an activation
         // settles, the parent (the locus main) receives the settlement notice.
@@ -913,28 +902,20 @@ export class LocusChildAdapter {
       // failure after this point must not become an unhandled rejection.
       this.observeActivationResult(input.childId, result)
     } catch (error: unknown) {
+      const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+      if (code === LOCUS_ACTIVATION_CLEANUP_UNPROVEN) return { ok: false, reason: 'child-cleanup-unproven' }
       if (this.disposed) return { ok: false, reason: 'adapter-disposed' }
       if (signal.aborted) return { ok: false, reason: 'aborted' }
       this.reportFailure('child creation', error)
       const detail = error instanceof Error ? error.message : String(error)
       if (isCapacityRejection(error)) return { ok: false, reason: 'child-capacity-exhausted', detail }
-      // A typed-image prompt the model route cannot take is a route refusal, not
-      // a creation fault: the caller retries once with its text fallback.
-      const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
       if (code === 'MODEL_DOES_NOT_SUPPORT_IMAGES' && input.prompt.some(block => block.type === 'image')) {
-        // Official admission swallows disposal errors. Prove release again
-        // before allowing a fresh child for the same unsubmitted request.
-        const compensation = this.ports.compensation
+        // Official admission swallows disposal errors. Check that cleanup finished before rotating the id.
+        if (this.ports.compensation === undefined) return { ok: false, reason: 'image-route-cleanup-unproven' }
         try {
-          if (compensation !== undefined && 'drainChildren' in compensation) {
-            await compensation.drainChildren(parentResult.parent, [input.childId])
-          } else if (compensation !== undefined && 'release' in compensation) {
-            await compensation.release({ parent: parentResult.parent, childId: input.childId, signal })
-          } else {
-            return { ok: false, reason: 'image-route-cleanup-unproven', detail: 'image rejection cleanup unavailable' }
-          }
+          await this.ports.compensation.release({ parent: parentResult.parent, childId: input.childId, signal })
         } catch {
-          return { ok: false, reason: 'image-route-cleanup-unproven', detail: 'image rejection cleanup failed' }
+          return { ok: false, reason: 'image-route-cleanup-unproven' }
         }
         return { ok: false, reason: 'image-route-unsupported', detail }
       }
@@ -956,8 +937,8 @@ export class LocusChildAdapter {
     // host completed creation before either fence was observed, release the
     // now-known child best-effort instead of exposing a stale active identity.
     if (this.disposed || signal.aborted) {
-      await this.releaseUnpublishedChild(parentResult.parent, identity.childSessionId)
-      return { ok: false, reason: this.disposed ? 'adapter-disposed' : 'aborted' }
+      const released = await this.releaseUnpublishedChild(parentResult.parent, identity.childSessionId)
+      return { ok: false, reason: released ? (this.disposed ? 'adapter-disposed' : 'aborted') : 'child-cleanup-unproven' }
     }
 
     this.active = Object.freeze({ ...identity, parent: parentResult.parent })
@@ -991,27 +972,19 @@ export class LocusChildAdapter {
   private async releaseUnpublishedChild(
     parent: LocusLiveParent,
     childSessionId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const compensation = this.ports.compensation
-    if (compensation === undefined) return
+    if (compensation === undefined) return false
     try {
-      if ('release' in compensation && typeof compensation.release === 'function') {
-        await compensation.release({
-          parent,
-          childId: childSessionId,
-          signal: EMPTY_SIGNAL,
-          reason: 'child activation publication fenced',
-        })
-      } else if (
-        'drainChildren' in compensation &&
-        typeof compensation.drainChildren === 'function'
-      ) {
-        await compensation.drainChildren(parent, [childSessionId])
-      }
+      await compensation.release({
+        parent,
+        childId: childSessionId,
+        signal: EMPTY_SIGNAL,
+        reason: 'child activation publication fenced',
+      })
+      return true
     } catch {
-      // The activation was never published.  There is no safe active identity
-      // to expose or guess; a durable provisioning reconciler can diagnose any
-      // cleanup failure from the host's own resource records.
+      return false
     }
   }
 
@@ -1089,18 +1062,17 @@ export class LocusChildAdapter {
         [...input.content],
         { kind: 'user' },
         signal,
+        ...(input.fenceBeforeQueue === undefined ? [] : [input.fenceBeforeQueue]),
       )
     } catch (error) {
-      const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : undefined
-      const code = record?.['code']
-      const message = error instanceof Error ? error.message : ''
+      const refusal = error as { code?: unknown; cause?: unknown; details?: { reason?: unknown } } | undefined
+      const imageUnsupported = refusal?.code === 'MODEL_DOES_NOT_SUPPORT_IMAGES' ||
+        (refusal?.code === 'subagent/attachment-invalid' && refusal.details?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES')
       return {
         ok: false,
-        reason: isCapacityRejection(error)
+        reason: isCapacityRejection(error) || isCapacityRejection(refusal?.cause)
           ? 'child-capacity-exhausted'
-          : code === 'MODEL_DOES_NOT_SUPPORT_IMAGES' || message.includes('MODEL_DOES_NOT_SUPPORT_IMAGES')
-            ? 'image-route-unsupported'
-            : 'inbox-failed',
+          : imageUnsupported ? 'image-route-unsupported' : 'inbox-failed',
       }
     }
     // Queue acceptance is not reversible at this seam.  Still fence the
@@ -1147,32 +1119,13 @@ export class LocusChildAdapter {
 
     const compensation = this.ports.compensation
     if (compensation === undefined) return { ok: false, reason: 'compensation-unavailable' }
-    const parentResult = await this.resolveParent(active.parentSessionId, signal)
-    if (!parentResult.ok) return parentResult
-    if (
-      this.disposed ||
-      this.active === undefined ||
-      !sameLocusChildIdentity(this.active, active)
-    ) {
-      return { ok: false, reason: this.disposed ? 'adapter-disposed' : 'child-identity-mismatch' }
-    }
-    this.active = Object.freeze({ ...active, parent: parentResult.parent })
     try {
-      if ('release' in compensation && typeof compensation.release === 'function') {
-        await compensation.release({
-          parent: parentResult.parent,
-          childId: active.childSessionId,
-          signal,
-          ...(options.reason !== undefined ? { reason: options.reason } : {}),
-        })
-      } else if (
-        'drainChildren' in compensation &&
-        typeof compensation.drainChildren === 'function'
-      ) {
-        await compensation.drainChildren(parentResult.parent, [active.childSessionId])
-      } else {
-        return { ok: false, reason: 'compensation-unavailable' }
-      }
+      await compensation.release({
+        parent: active.parent,
+        childId: active.childSessionId,
+        signal,
+        ...(options.reason !== undefined ? { reason: options.reason } : {}),
+      })
     } catch {
       return { ok: false, reason: 'compensation-failed' }
     }
@@ -1281,77 +1234,6 @@ export function createLocusChildAdapter(ports: LocusChildPorts): LocusChildAdapt
 }
 
 /**
- * Extract the measured symbol-keyed DSH queue into the generic inbox port.
- *
- * This helper is optional: callers may inject their own queue operation.  It
- * accepts an unknown host service and returns `undefined` when the seam is not
- * present, so a plugin can remain loaded while the locus capability is
- * unavailable.
- */
-export const LOCUS_DELIVER_PROMPT_SYMBOL = Symbol.for('dsh.subagent.deliverPrompt')
-
-/**
- * Adapt the Host child inbox.
- *
- * The runtime publishes this operation under the target internal delivery
- * symbol on its subagent service. Reading the symbol keeps this module free of
- * a hard dependency on that package while still using the runtime's real seam
- * rather than a reimplementation; an absent symbol is unavailable.
- */
-export function adaptLocusInboxPort(
-  subagents: unknown,
-  /**
-   * Optional exact helper from the runtime's own package. When supplied it is
-   * preferred over the symbol lookup, because the package owns the argument
-   * contract and a version change surfaces as a type error rather than as a
-   * silently mismatched call.
-   */
-  queueHostPrompt?: (
-    runtime: unknown,
-    parent: LocusLiveParent,
-    childId: string,
-    prompt: readonly LocusContentBlock[],
-    source: LocusInboxSource,
-    signal: AbortSignal,
-  ) => Promise<import('@deepseek-ai/dsh-llm').MessageId>,
-): LocusInboxPort | undefined {
-  if (subagents === null || typeof subagents !== 'object') return undefined
-  if (queueHostPrompt !== undefined) {
-    return {
-      queuePrompt: async (parent, childId, prompt, source, signal) => {
-        if (source.kind !== 'user') throw new Error('unsupported inbox source')
-        return queueHostPrompt(subagents, parent, childId, prompt, source, signal)
-      },
-    }
-  }
-  const service = subagents as Record<symbol, unknown>
-  const deliver = service[LOCUS_DELIVER_PROMPT_SYMBOL]
-  if (typeof deliver !== 'function') return undefined
-
-  return {
-    queuePrompt: async (parent, childId, prompt, source, signal) => {
-      if (source.kind !== 'user') throw new Error('unsupported inbox source')
-      return (await (deliver as (...args: unknown[]) => Promise<unknown>).call(
-        subagents,
-        parent,
-        childId,
-        prompt,
-        source,
-        signal,
-        'queue',
-      )) as import('@deepseek-ai/dsh-llm').MessageId
-    },
-  }
-}
-
-/**
- * Probe the optional DSH child seams without making them hard dependencies of
- * Pet.  The probe only publishes a capability when parent resolution,
- * continuable creation, and the symbol-keyed inbox are all present.  A proof
- * port is exposed when the host can enumerate direct children; otherwise
- * adoption remains deliberately unavailable rather than trusting a durable id.
- */
-/**
  * Low-cardinality description of a session-controller resume refusal: the
  * stable RemoteError code, plus — only for the opaque `gateway/internal`
  * wrapper, whose message is the sole carrier of the cause — a short message
@@ -1388,16 +1270,11 @@ export function probeLocusChildPorts(
   if (subagentService === null || typeof subagentService !== 'object') {
     return { available: false, diagnostic: 'subagent-service-unavailable' }
   }
-  const subagentRecord = subagentService as {
-    startActivation?: unknown
-    drainChildren?: unknown
-    listChildren?: unknown
-    getProvider?: unknown
-  }
-  if (typeof subagentRecord.startActivation !== 'function') {
+  const runtime = subagentService as SubagentRuntime
+  if (typeof runtime.startActivation !== 'function' || typeof runtime.getProvider !== 'function') {
     return { available: false, diagnostic: 'subagent-service-unavailable' }
   }
-  const inbox = adaptLocusInboxPort(subagentService)
+  const inbox = adaptLocusInboxPort(subagentService, ctx)
   if (inbox === undefined) return { available: false, diagnostic: 'inbox-unavailable' }
   if (typeof ctx.on !== 'function') {
     return { available: false, diagnostic: 'settlement-events-unavailable' }
@@ -1443,74 +1320,7 @@ export function probeLocusChildPorts(
       return resolved?.agent === undefined ? undefined : { agent: resolved.agent }
     },
   }
-  const subagent: LocusSubagentPort = {
-    startActivation: spec =>
-      Promise.resolve(
-        (subagentRecord.startActivation as (input: unknown) => unknown).call(subagentService, spec),
-      ) as Promise<LocusSubagentActivation>,
-    // Bound to the exact loaded service, so `defaultProviderProvenIndependent`
-    // reads this runtime's own provider registry rather than a copy.
-    ...(typeof subagentRecord.getProvider === 'function'
-      ? {
-        getProvider: (name: string) => (subagentRecord.getProvider as (
-          name: string,
-        ) => ReturnType<NonNullable<LocusSubagentPort['getProvider']>>).call(subagentService, name),
-      }
-      : {}),
-  }
-  const compensation: LocusChildDrainPort | undefined =
-    typeof subagentRecord.drainChildren === 'function'
-      ? {
-          drainChildren: (liveParent, childIds) =>
-            Promise.resolve(
-              (subagentRecord.drainChildren as (parent: LocusLiveParent, ids: readonly string[]) => unknown).call(
-                subagentService,
-                liveParent,
-                childIds,
-              ),
-            ).then(() => undefined),
-        }
-      : undefined
-  const proof: LocusChildProofPort | undefined =
-    typeof subagentRecord.listChildren === 'function'
-      ? {
-          findChild: async (parentSessionId, childSessionId, signal) => {
-            const result = await (subagentRecord.listChildren as (id: string, signal?: AbortSignal) => Promise<unknown>).call(
-              subagentService,
-              parentSessionId,
-              signal,
-            )
-            if (!Array.isArray(result)) return undefined
-            const match = result.find(item => {
-              if (item === null || typeof item !== 'object') return false
-              const row = item as {
-                id?: unknown
-                parentSessionId?: unknown
-                kind?: unknown
-                mode?: unknown
-              }
-              if (row.id !== childSessionId) return false
-              if (row.parentSessionId !== undefined && row.parentSessionId !== parentSessionId) return false
-              // A matching id alone is not proof of a resumable child: one-shot
-              // runs carry an id too, and adopting one would bind a locus to a
-              // child that can never take another turn.
-              //
-              // DSH 0.1.5 returned `SubagentListEntry` (kind 'child' |
-              // 'diagnostic', mixed in one listing). DSH 0.2.0 returns the
-              // parent's durable catalog, `SubagentCatalogEntry` (id, createdAt,
-              // mode, label) with no `kind` and no diagnostics. Either way the
-              // continuable mode is required; a `kind` other than 'child', when
-              // reported, still disqualifies the row.
-              if (row.mode !== 'continuable') return false
-              if (row.kind !== undefined && row.kind !== 'child') return false
-              return true
-            }) as { id?: unknown } | undefined
-            return match !== undefined && typeof match.id === 'string'
-              ? { parentSessionId, childSessionId: match.id }
-              : undefined
-          },
-        }
-      : undefined
+  const activationPorts = createLocusActivationPorts(ctx, runtime, parent.get)
 
   const on = ctx.on.bind(ctx)
   const settlement: LocusChildSettlementPort = {
@@ -1532,10 +1342,8 @@ export function probeLocusChildPorts(
     available: true,
     ports: {
       parent,
-      subagent,
+      ...activationPorts,
       inbox,
-      ...(compensation !== undefined ? { compensation } : {}),
-      ...(proof !== undefined ? { proof } : {}),
       settlement,
     },
   }

@@ -4,7 +4,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { LocusCollab, type LocusMainRef } from '../src/host/collab/locus-collab.js'
-import { openCollabWorld, type CollabWorld } from './support/collab-host.js'
+import { locusSpaceId } from '../src/host/collab/naming.js'
+import { openCollabWorld, result, type CollabWorld } from './support/collab-host.js'
 
 let world: CollabWorld | undefined
 afterEach(async () => { await world?.stop(); world = undefined })
@@ -31,10 +32,11 @@ describe('Pet 的 dsh-collab 适配器', () => {
     expect(() => collab.adapter.deliver({ name: 'x', address: 'y' }, { spaceId: 's', toSeq: 1, from: 'z' })).toThrow()
   })
 
-  it('历史 main 不再是活会话时仍可被 manager 处置，但不能再以成员身份执行命令', async () => {
+  it('历史 main 冷卸载后可由 Pet 代读，归档后仅能由 manager 处置', async () => {
     world = await openCollabWorld()
-    world.session(OLD.locusMainSessionId)
+    const oldAgent = world.session(OLD.locusMainSessionId)
     world.session(OLD.workSessionId)
+    const spaceId = locusSpaceId(OLD.locusMainSessionId)
     const mains = [OLD]
     const collab = new LocusCollab({ directory: { list: () => mains } })
     collab.attach(world.service)
@@ -44,13 +46,19 @@ describe('Pet 的 dsh-collab 适配器', () => {
       input: { itemId: 'todo-h', kind: 'request', assignee: 'work', title: 't', body: 'b', requiredAcks: [] },
     })).ok).toBe(true)
 
-    // The old main goes away (unloaded): actAs refuses, the manager still disposes.
     world.unload(OLD.locusMainSessionId)
+    const toolRead = await world.call(oldAgent, 'collab_read', { spaceId, view: 'overview' })
+    expect(result(toolRead)).toEqual({ error: { code: 'COLLAB_CALLER_UNAVAILABLE' } })
+    const coldRead = await collab.actAs(OLD.locusMainSessionId, 'cold-read', { op: 'read', input: { view: 'overview' } })
+    expect(coldRead).toMatchObject({ ok: true, value: { spaceId } })
+    expect(world.live.has(OLD.locusMainSessionId)).toBe(false)
+
+    world.archive(OLD.locusMainSessionId)
+    const before = await collab.readSpace(OLD.locusMainSessionId)
     const refused = await collab.actAs(OLD.locusMainSessionId, 'req-2', { op: 'sendMessage', input: { to: 'work', body: 'x', needsReply: false, notify: false } })
     expect(refused).toEqual({ ok: false, code: 'COLLAB_CALLER_UNAVAILABLE' })
-    const disposed = await collab.currentHandle()!.disposeRequest(
-      (await import('../src/host/collab/naming.js')).locusSpaceId(OLD.locusMainSessionId), 'dispose-1', { itemId: 'todo-h', progress: 'done' },
-    )
+    expect(await collab.readSpace(OLD.locusMainSessionId)).toEqual(before)
+    const disposed = await collab.currentHandle()!.disposeRequest(spaceId, 'dispose-1', { itemId: 'todo-h', progress: 'done' })
     expect(disposed).not.toHaveProperty('error')
   })
 

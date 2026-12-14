@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { PetError } from '../errors.js'
 import { renderQaSeedPrompt } from './prompt.js'
-import { FORK_PROVIDER, type LiveAgentLike, type SubagentSeam } from './subagents.js'
+import { FORK_PROVIDER, resolveLiveParent, type LiveAgentLike, type SubagentSeam } from './subagents.js'
 import type { LarkClient } from '../channel/lark.js'
 import type { PetRepository } from '../repository.js'
 import { archiveStale, qaScopeKeyOf, sessionOccupancy } from './occupancy.js'
@@ -119,74 +119,79 @@ export async function forkQaChild(
     source: QaSource
     signal: AbortSignal
   },
-): Promise<void> {
-  const { source } = options
-  // The seed is the source session's completed-turn prefix; an in-flight turn
-  // is excluded by the fork provider, which is why both entry points tell the
-  // user the child sees "the most recent completed round".
-  const activation = await deps.seam.subagents.startActivation({
-    provider: FORK_PROVIDER,
-    label: options.label,
-    childId: SessionId(options.childId),
-    request: {
-      // The seed states the execution root as well: the owner can talk to the
-      // child directly in the GUI, and that path carries no trigger prompt to
-      // remind it where it stands.
-      prompt: [
-        {
-          type: 'text',
-          text: renderQaSeedPrompt(
-            options.label,
-            source.worktree === undefined
-              ? undefined
-              : {
-                  executionRoot: source.worktree.executionRoot,
-                  ...(source.worktree.branch !== undefined
-                    ? { branch: source.worktree.branch }
-                    : {}),
-                  ...(source.worktree.repositoryRoot !== undefined
-                    ? { repositoryRoot: source.worktree.repositoryRoot }
-                    : {}),
-                },
-          ),
-        },
-      ],
-      parent: options.parent,
-    },
-    signal: options.signal,
-    // `parent`: when the child settles, the source session receives the
-    // settlement notice — what the earlier runtime always did and what the
-    // QA path was built against. `caller` would silence it.
-    delivery: 'parent',
-  })
-  // The result promise exists whether or not anyone reads it. Delivery state
-  // comes from the settlement observer, not from this promise, so a capture
-  // failure is only reported — never left as an unhandled rejection.
-  activation.result.then(undefined, (error: unknown) => {
-    try {
-      deps.log?.(
-        `qa child ${options.childId} activation result failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
-    } catch {
-      // A diagnostic sink never changes the outcome.
-    }
-  })
+): Promise<() => Promise<boolean>> {
+  const { parent, source } = options
+  const childId = SessionId(options.childId)
+  const { agents, subagents } = deps.seam
+  options.signal.throwIfAborted()
+  if (agents.get(parent.id) !== parent) throw new Error('QA parent is no longer live')
 
-  // File the child where its parent lives, so it appears under the same
-  // project rather than unfiled.
-  if (deps.attachToWorkspace !== undefined) {
-    try {
-      await deps.attachToWorkspace(options.childId, source.workspaceId)
-    } catch (error) {
-      // Filing is presentation; the stored binding remains authoritative.
-      deps.log?.(
-        `qa child ${options.childId} could not be filed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+  // Observe the published instance before an immediate settle or cold resume can replace it.
+  let published: LiveAgentLike | undefined
+  const stopListening = deps.seam.onChildStarted(info => {
+    if (info?.local === true && info.id === childId && info.parentSessionId === parent.id &&
+      info.provider === FORK_PROVIDER) {
+      published ??= agents.get(childId)
     }
+  })
+  let activation
+  try {
+    activation = await subagents.startActivation({
+      provider: FORK_PROVIDER,
+      label: options.label,
+      childId,
+      parent,
+      prompt: [{ type: 'text', text: renderQaSeedPrompt(options.label, source.worktree) }],
+      signal: options.signal,
+      delivery: 'parent',
+    })
+  } finally {
+    stopListening()
+  }
+  void activation.result.catch(error => logQaDiagnostic(deps, `qa child ${childId} activation result failed: ${String(error)}`))
+
+  const release = async () => {
+    try {
+      if (agents.get(parent.id) !== parent) throw new Error('QA parent was replaced')
+      const child = agents.get(childId)
+      if (child === undefined) return true
+      if (activation.childId !== childId || child.id !== childId || child !== published ||
+        child.session.header.origin !== 'subagent' || child.session.header.parentSession !== parent.id ||
+        subagents.rootOf(child) !== subagents.rootOf(parent)) {
+        throw new Error('Current QA child is not the published activation')
+      }
+      await activation.dispose()
+      if (agents.get(childId) !== undefined) throw new Error('QA child is still resident')
+      return true
+    } catch (error) {
+      logQaDiagnostic(deps, `qa rollback could not release child ${childId}: ${String(error)}`)
+      return false
+    }
+  }
+
+  try {
+    const current = agents.get(childId)
+    if (activation.childId !== childId || typeof activation.messageId !== 'string' ||
+      activation.messageId.trim() === '') {
+      throw new Error('QA activation did not accept the reserved child prompt')
+    }
+    if (agents.get(parent.id) !== parent || published?.id !== childId || published.session.header.origin !== 'subagent' ||
+      published.session.header.parentSession !== parent.id ||
+      (current !== undefined && (current !== published || subagents.rootOf(current) !== subagents.rootOf(parent)))) {
+      throw new Error('QA activation identity could not be verified')
+    }
+    if (deps.attachToWorkspace !== undefined) {
+      try {
+        await deps.attachToWorkspace(childId, source.workspaceId)
+      } catch (error) {
+        logQaDiagnostic(deps, `qa child ${childId} could not be filed: ${String(error)}`)
+      }
+    }
+    options.signal.throwIfAborted()
+    return release
+  } catch (error) {
+    if (await release()) throw error
+    throw new Error(`QA activation failed and child release could not be confirmed: ${String(error)}`, { cause: error })
   }
 }
 
@@ -236,14 +241,7 @@ export async function createQaGroup(
   // An exact live parent is required by the seam, and a source session that
   // is not resident can be resumed — but a session that cannot be made live
   // cannot be forked either, and saying so here is clearer than a seam error.
-  const sourceSessionId = SessionId(source.sessionId)
-  const parent = deps.seam.agents.get(sourceSessionId)
-  const liveParent: LiveAgentLike | undefined =
-    parent ??
-    (await deps.seam.agents
-      .resume({ resumeSessionId: sourceSessionId })
-      .then(handle => handle?.agent ?? deps.seam.agents.get(sourceSessionId))
-      .catch(() => undefined))
+  const liveParent = await resolveLiveParent(deps.seam, source.sessionId)
   if (liveParent === undefined) {
     throw new PetError('SOURCE_NOT_FOUND', `来源会话 ${source.sessionId} 当前不可用，无法创建答疑群。`)
   }
@@ -253,7 +251,7 @@ export async function createQaGroup(
   const signal = AbortSignal.timeout(ACTION_TIMEOUT_MS)
 
   // Step 1: fork.
-  await forkQaChild(deps, { childId, label: chatName, parent: liveParent, source, signal })
+  const release = await forkQaChild(deps, { childId, label: chatName, parent: liveParent, source, signal })
 
   // Step 2: the group. The owner is both its sole invitee and its OWNER:
   // creating as the bot would otherwise leave the bot in charge, and the
@@ -263,16 +261,17 @@ export async function createQaGroup(
   try {
     chatId = await deps.client.createChat(chatName, [owner], owner)
   } catch (error) {
-    await releaseChild(deps, liveParent, childId)
+    const released = await release()
     throw new PetError(
       'BINDING_INVALID',
-      `创建飞书群失败，已回收子代理：${error instanceof Error ? error.message : String(error)}`,
+      `创建飞书群失败，${released ? '子代理已退出' : '无法确认子代理已退出'}：${error instanceof Error ? error.message : String(error)}`,
     )
   }
 
   // Step 3: the binding, plus the Task that gives the group a管理位.
+  let task: PetTaskRecord | undefined
   try {
-    const task = await createQaTask(deps, {
+    task = await createQaTask(deps, {
       chatId,
       chatName,
       childSessionId: childId,
@@ -310,10 +309,11 @@ export async function createQaGroup(
     })
     return { chatId, chatName, childSessionId: childId, taskId: task.id }
   } catch (error) {
-    await releaseChild(deps, liveParent, childId)
+    await retireUnboundTask(deps, task)
+    const released = await release()
     throw new PetError(
       'BINDING_INVALID',
-      `答疑群「${chatName}」已在飞书创建，但绑定失败，已回收子代理。` +
+      `答疑群「${chatName}」已在飞书创建，但绑定失败，${released ? '子代理已退出' : '无法确认子代理已退出'}。` +
         `请手动删除该群后重试：${error instanceof Error ? error.message : String(error)}`,
     )
   }
@@ -355,21 +355,20 @@ async function createQaTask(
   })
 }
 
-/** Release a child created by a transaction that then failed. */
-async function releaseChild(
-  deps: QaActionDeps,
-  parent: LiveAgentLike,
-  childId: string,
-): Promise<void> {
+/** Retire a Task whose binding did not commit. */
+export async function retireUnboundTask(deps: QaActionDeps, task: PetTaskRecord | undefined): Promise<void> {
+  if (task === undefined) return
   try {
-    await deps.seam.subagents.drainChildren(parent, [SessionId(childId)])
+    await deps.repository.archiveTask(task.id)
   } catch (error) {
-    // Reported, not rethrown: the caller is already failing, and the original
-    // reason is more useful than a cleanup error stacked on top.
-    deps.log?.(
-      `qa rollback could not release child ${childId}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    )
+    logQaDiagnostic(deps, `qa rollback could not archive unbound task ${task.id}: ${String(error)}`)
+  }
+}
+
+function logQaDiagnostic(deps: QaActionDeps, message: string): void {
+  try {
+    deps.log?.(message)
+  } catch {
+    // A diagnostic sink must not interrupt compensation.
   }
 }

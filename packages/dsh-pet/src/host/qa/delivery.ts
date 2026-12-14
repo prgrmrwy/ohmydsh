@@ -12,8 +12,7 @@
  * Three invariants shape everything here:
  *
  * 1. Acceptance is not completion. `queuePrompt` resolving means the inbox
- *    took the message — not that a turn ran, finished, or persisted. Terminal
- *    state comes only from the settlement observer.
+ *    took the message. Feedback follows the exact claimed message and its turn.
  * 2. The parent must be an exact live Agent. A group message can arrive long
  *    after the source session stopped being resident, so resolving the parent
  *    (resuming it when needed) is part of every delivery, not a one-off.
@@ -23,7 +22,8 @@
  *    silence would just look broken.
  */
 
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import { markInProgress, settleFeedback } from '../channel/feedback.js'
 import type { LarkClient } from '../channel/lark.js'
 import type { LarkInboundEvent } from '../channel/event.js'
@@ -65,29 +65,41 @@ export interface QaDeliveryDeps {
   readonly onChange?: () => void
 }
 
-/**
- * Delivers admitted QA messages into their group's child.
- *
- * An object rather than a function because it owns the settlement
- * subscription, which must outlive any single message.
- */
-export class QaDelivery {
-  private readonly unsubscribe: () => void
+interface PendingPrompt {
+  readonly childId: string
+  messageId?: MessageId
+  claim?: { readonly session: Session; readonly turn: number; readonly messageId: MessageId }
+  outcome?: 'succeeded' | 'failed'
+}
 
-  /**
-   * @param deps - Host collaborators.
-   */
+/** Delivers admitted QA messages into their group's child. */
+export class QaDelivery {
+  private readonly pending = new Map<string, PendingPrompt>()
+  private readonly unsubscribe: (() => void)[]
+
   constructor(private readonly deps: QaDeliveryDeps) {
-    this.unsubscribe = deps.seam.onChildSettled(info => {
-      void this.settle(info.id, info.stopReason).catch(error => {
-        this.log(`qa settle failed: ${error instanceof Error ? error.message : String(error)}`)
-      })
-    })
+    this.unsubscribe = [
+      deps.seam.onPromptClaimed(({ agent, message, turn }) => {
+        if (message.source?.kind !== 'user' || !('rpcId' in message.source) || typeof message.source.rpcId !== 'string') return
+        const pending = this.pending.get(message.source.rpcId)
+        if (pending?.childId !== agent.id ||
+          (pending.messageId !== undefined && pending.messageId !== message.id)) return
+        pending.claim = { session: agent.session, turn, messageId: message.id }
+        delete pending.outcome
+      }),
+      deps.seam.onTurnEnded((session, event) => {
+        for (const [deliveryId, pending] of this.pending) {
+          if (pending.claim?.session !== session || pending.claim.turn !== event.data.turn) continue
+          pending.outcome = event.data.reason.kind === 'completed' ? 'succeeded' : 'failed'
+          void this.settleClaim(deliveryId, pending).catch(error => this.log(`qa settle failed: ${String(error)}`))
+        }
+      }),
+    ]
   }
 
-  /** Release the settlement subscription. */
   dispose(): void {
-    this.unsubscribe()
+    for (const dispose of this.unsubscribe) dispose()
+    this.pending.clear()
   }
 
   /**
@@ -103,6 +115,9 @@ export class QaDelivery {
     binding: PetChatBinding,
   ): Promise<QaDeliveryOutcome> {
     const { repository } = this.deps
+    if (binding.kind !== 'qa' || event.chat_id !== binding.chatId || event.chat_type !== 'group') {
+      return { kind: 'ignored', reason: 'message does not match the qa group' }
+    }
     const childId = binding.qaChildSessionId
     const parentId = binding.qaParentSessionId
     if (childId === undefined || parentId === undefined) {
@@ -116,19 +131,11 @@ export class QaDelivery {
       return { kind: 'ignored', reason: 'qa binding invalidated' }
     }
 
-    // A released pairing must stop answering. The binding row survives
-    // `/unbind` on purpose — it keeps the pointer to the child whose history
-    // stays readable — so "there is a qa row" cannot mean "this group is
-    // still served". The Task is what decides that, exactly as it decides
-    // occupancy; checking only the row let an unbound group keep replying.
-    const task = binding.activeTaskId === undefined ? undefined : repository.getTask(binding.activeTaskId)
-    if (task === undefined || task.archivedAt !== undefined) {
-      return { kind: 'ignored', reason: 'qa binding released' }
-    }
+    if (!this.isCurrentBinding(binding)) return { kind: 'ignored', reason: 'qa binding released' }
 
     const parent = await resolveLiveParent(this.deps.seam, parentId)
     if (parent === undefined) {
-      await this.invalidate(binding, '源会话已不可用（无法恢复）')
+      if (this.isCurrentBinding(binding)) await this.invalidate(binding, '源会话已不可用（无法恢复）')
       return { kind: 'ignored', reason: 'source session unavailable' }
     }
 
@@ -189,50 +196,43 @@ export class QaDelivery {
         : {}),
     })
 
+    // A fast claim and turn end can both arrive before the queue receipt.
+    const pending: PendingPrompt = { childId }
+    this.pending.set(deliveryId, pending)
     try {
-      await this.deps.seam.queuePrompt(parent, SessionId(childId), prompt, AbortSignal.timeout(30_000))
+      if (!this.isCurrentBinding(binding)) throw new Error('QA binding changed before delivery')
+      pending.messageId = await this.deps.seam.queuePrompt(
+        parent, SessionId(childId), prompt, deliveryId, AbortSignal.timeout(30_000), () => this.isCurrentBinding(binding),
+      )
     } catch (error) {
+      this.pending.delete(deliveryId)
       const reason = error instanceof Error ? error.message : String(error)
-      // A refused queue is not necessarily fatal to the binding (a transient
-      // inbox failure is possible), so this settles the delivery as failed
-      // rather than invalidating: the asker sees a failure mark instead of
-      // silence, and the next message tries again.
       await this.settleDelivery(deliveryId, 'failed')
       return { kind: 'error', reason }
     }
 
+    await this.settleClaim(deliveryId, pending).catch(error => this.log(`qa settle failed: ${String(error)}`))
     this.deps.onChange?.()
     return { kind: 'accepted', invocationId: deliveryId }
   }
 
-  /**
-   * Apply terminal feedback when one child settles a turn.
-   *
-   * The settlement event names the child, not the message, so the delivery it
-   * belongs to is resolved by order: the child's inbox is FIFO, therefore the
-   * oldest unsettled delivery of that chat is the one that just finished.
-   * @param childSessionId - Child that settled.
-   * @param stopReason - Terminal reason from the runtime.
-   */
-  private async settle(childSessionId: string, stopReason?: string): Promise<void> {
-    const binding = this.deps.repository
-      .listChatBindings()
-      .find(row => row.kind === 'qa' && row.qaChildSessionId === childSessionId)
-    // Not ours: the host emits this for every subagent, including ordinary
-    // ones the user started themselves.
-    if (binding === undefined) return
+  private isCurrentBinding(binding: PetChatBinding): boolean {
+    const { repository } = this.deps
+    const current = repository.getChatBinding(binding.chatId)
+    if (current?.kind !== 'qa' || current.qaInvalidatedAt !== undefined ||
+      current.qaChildSessionId !== binding.qaChildSessionId || current.qaParentSessionId !== binding.qaParentSessionId ||
+      current.activeTaskId === undefined || current.activeTaskId !== binding.activeTaskId ||
+      current.boundAt !== binding.boundAt) return false
+    const task = repository.getTask(current.activeTaskId)
+    return task?.sourceKind === 'qa-chat' && task.sourceId === current.chatId &&
+      task.executorSessionId === current.qaChildSessionId && task.archivedAt === undefined
+  }
 
-    const pending = this.deps.repository.findOldestPendingChannelForChat(binding.chatId)
-    if (pending === undefined) {
-      // A turn the group did not raise — the owner talking to the child
-      // directly in the GUI, or the creation seed turn. Nothing to mark, and
-      // marking anything would attach feedback to an unrelated message.
-      return
-    }
-    await this.settleDelivery(
-      pending.invocationId,
-      stopReason === undefined || stopReason === 'completed' ? 'succeeded' : 'failed',
-    )
+  private async settleClaim(deliveryId: string, pending: PendingPrompt): Promise<void> {
+    if (this.pending.get(deliveryId) !== pending || pending.outcome === undefined ||
+      pending.messageId === undefined || pending.messageId !== pending.claim?.messageId) return
+    this.pending.delete(deliveryId)
+    await this.settleDelivery(deliveryId, pending.outcome)
   }
 
   /** Apply and publish one delivery's terminal feedback. */

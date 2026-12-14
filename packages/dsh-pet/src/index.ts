@@ -2140,9 +2140,13 @@ async function initialize(
     const inbox = ((handle?.agent ?? handle) as { inbox?: InboxLike } | undefined)?.inbox
     return inbox !== undefined && ((inbox.nextTurn?.length ?? 0) + (inbox.nextStep?.length ?? 0)) > 0
   }
-  // D8: one operation for `/access` and the management surface. A resident child
-  // is released with the real `drainChildren(exactLiveParent, [id])`, never
-  // `adapter.dispose`.
+  // Access changes and controlled shutdown share the same exact activation release.
+  const releaseLocusChild = async (parent: import('@deepseek-ai/dsh-agent').Agent, childId: string) => {
+    if (!locusChildProbe.available || !locusChildProbe.ports.compensation) {
+      throw new PetError('LOCUS_UNAVAILABLE', 'Exact owned-child release is unavailable.')
+    }
+    await locusChildProbe.ports.compensation.release({ parent, childId, signal: new AbortController().signal })
+  }
   const locusAccessMutation = createLocusAccessMutation({
     repository: locusRepository,
     live: {
@@ -2150,15 +2154,7 @@ async function initialize(
       liveParent: locusMainSessionId => ctx.agents.get(locusMainSessionId as never),
       isTurnIdle: isLocusChildTurnIdle,
       hasPendingInput: hasPendingLocusChildInput,
-      drainChildren: async (parent, sessionIds) => {
-        const subagents = ctx.get('subagents') as
-          | { drainChildren?: (parent: unknown, ids: readonly unknown[]) => Promise<void> }
-          | undefined
-        if (typeof subagents?.drainChildren !== 'function') {
-          throw new PetError('INTERNAL', 'The official subagents.drainChildren is unavailable')
-        }
-        await subagents.drainChildren(parent, sessionIds.map(id => SessionId(id)))
-      },
+      releaseChild: releaseLocusChild,
     },
     log: message => petLog(`dsh-pet locus access: ${message}`),
   })
@@ -2256,6 +2252,8 @@ async function initialize(
               messageId,
               turn: payload.turn,
               ...(typeof sourceKind === 'string' ? { sourceKind } : {}),
+              ...(sourceKind === 'agent-message' && locusChildProbe.available &&
+                locusChildProbe.ports.isInitialRelay?.(payload.agent, messageId) === true ? { initialRelay: true } : {}),
             })
           }) as never),
         onTurnEnd: listener =>
@@ -2288,9 +2286,9 @@ async function initialize(
             })
           }) as never),
         lookup: {
+          findInitialRelay: input => firstPrompts.resolve(input),
           find: ({ childSessionId, messageId }) => {
             const record = locusRepository.findDeliveryByInboxMessageId(messageId)
-            if (record === undefined) return firstPrompts.resolve({ childSessionId, messageId })
             // Child identity AND an execution binding are both required: a
             // claim for another child, or for a Delivery that was never
             // queued, must not become a settlement proof.
@@ -3031,42 +3029,32 @@ async function initialize(
     // sources the native session list reads. A full `inspect` decompresses and
     // replays the whole log (measured ~840 MB of zstd output per refresh for 23
     // loci), which is what made the Locus 管理 list take seconds to open.
-    peek: (() => {
-      const persistence = ctx.get('sessionPersistence') as
-        | { stat?: (id: unknown) => Promise<{ readonly header?: { readonly cwd?: unknown } } | undefined> }
-        | undefined
-      const cache = ctx.get('sessionProjectionCache') as
-        | {
-            cachedSnapshot?: (header: unknown, keys?: readonly string[]) => { readonly values?: Record<string, unknown> } | undefined
-            // Title-only hint for a log whose cache row predates its current
-            // format (pre-migration v0 logs); DSH's own list uses the same fallback.
-            cachedPredecessorTitle?: (header: unknown) => { readonly values?: Record<string, unknown> } | undefined
-          }
-        | undefined
+    peek: async (sessionId: string): Promise<LocusSessionPeek | undefined> => {
+      const persistence = ctx.get('sessionPersistence')
       if (typeof persistence?.stat !== 'function') return undefined
-      return async (sessionId: string): Promise<LocusSessionPeek | undefined> => {
-        // A live session's in-memory snapshot is already cheap and fresher
-        // than any cache row; let `inspect` serve it.
-        const sessions = ctx.get('sessions') as { get?: (id: never) => unknown } | undefined
-        if (sessions?.get?.(sessionId as never) !== undefined) return undefined
-        const snapshot = await persistence.stat!.call(persistence, SessionId(sessionId))
-        if (snapshot?.header === undefined) return { exists: false }
-        let values: Record<string, unknown> | undefined
-        try {
-          values = cache?.cachedSnapshot?.call(cache, snapshot.header, ['title'])?.values
-            ?? cache?.cachedPredecessorTitle?.call(cache, snapshot.header)?.values
-        } catch {
-          values = undefined
-        }
-        const { titleKnown, title } = peekTitleFromProjection(values)
-        return {
-          exists: true,
-          cwd: snapshot.header.cwd,
-          titleKnown,
-          ...(title === undefined ? {} : { title }),
-        }
+      const id = SessionId(sessionId)
+      // A live session's in-memory snapshot is already cheap and fresher
+      // than any cache row; let `inspect` serve it.
+      if (ctx.get('sessions')?.get?.(id) !== undefined) return undefined
+      const snapshot = await persistence.stat(id)
+      if (snapshot?.header === undefined) return { exists: false }
+      let values: Record<string, unknown> | undefined
+      try {
+        // Only title is stable across the Session format change.
+        values = ctx.get('sessionProjections')?.getProjectionsFromCache(
+          snapshot.header, ['title'], { acceptLowerFormatVersion: true },
+        )?.values
+      } catch {
+        values = undefined
       }
-    })(),
+      const { titleKnown, title } = peekTitleFromProjection(values)
+      return {
+        exists: true,
+        cwd: snapshot.header.cwd,
+        titleKnown,
+        ...(title === undefined ? {} : { title }),
+      }
+    },
     inspect: (() => {
       if (inspectSession === undefined) return undefined
       return async (sessionId: string) =>
@@ -3537,11 +3525,6 @@ async function initialize(
         throw new PetError('LOCUS_UNAVAILABLE', 'Owned child drain and catalog proof are unavailable.')
       }
       const ports = locusChildProbe.ports
-      const compensation = ports.compensation!
-      if (!('drainChildren' in compensation) || typeof compensation.drainChildren !== 'function') {
-        throw new PetError('LOCUS_UNAVAILABLE', 'Exact owned-child drain is unavailable.')
-      }
-      const drainChild = compensation.drainChildren.bind(compensation)
       const tasks: Array<() => Promise<void>> = []
       const interrupted: Array<{ childSessionId: string; parentSessionId: string; deliveryId: string }> = []
       // Include cold catalog records: an activation admitted before freezing
@@ -3573,7 +3556,7 @@ async function initialize(
             }
           }
         }
-        tasks.push(() => drainChild(parent, [childSessionId]))
+        tasks.push(() => releaseLocusChild(parent, childSessionId))
       }
       const results = await Promise.allSettled(tasks.map(task => task()))
       const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])

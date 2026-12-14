@@ -12,9 +12,8 @@
  *    publish boundary all refuse on.
  * 2. Live idle proof — turn boundary (incl. GUI / inquiry turns) and an empty
  *    inbox, only meaningful while the child is live.
- * 3. A live child is released with `drainChildren(exactLiveParent, [sessionId])`
- *    (never `adapter.dispose`), and its exit is then CONFIRMED: an absent target
- *    makes the drain a successful no-op.
+ * 3. Release a resident child through its exact activation and confirm its
+ *    exit at the CAS boundary.
  * 4. CAS on the revision acquisition returned.
  * 5. `finally`: leave the set.
  *
@@ -48,8 +47,8 @@ export type LocusAccessRepositoryPort = Pick<
 >
 
 /**
- * The live runtime facts (wired in `index.ts`, owner B). `Parent` is the exact
- * live parent Agent object `drainChildren` needs; it is opaque here.
+ * The live runtime facts. `Parent` is the exact live Agent object that owns
+ * the target activation.
  */
 export interface LocusAccessLivePort<Parent> {
   /** Whether a live agent exists for this session (`ctx.agents.get(id) !== undefined`). */
@@ -60,8 +59,8 @@ export interface LocusAccessLivePort<Parent> {
   isTurnIdle(sessionId: string): boolean
   /** The child's inbox holds input that has not been claimed yet. */
   hasPendingInput(sessionId: string): boolean
-  /** `ctx.subagents.drainChildren`: release only the listed resident children of `parent`. */
-  drainChildren(parent: Parent, sessionIds: readonly string[]): Promise<void>
+  /** Release this exact, owned activation through its creation handle. */
+  releaseChild(parent: Parent, sessionId: string): Promise<void>
 }
 
 export interface LocusAccessMutationPorts<Parent> {
@@ -174,13 +173,16 @@ export function createLocusAccessMutation<Parent>(ports: LocusAccessMutationPort
           const parent = locusMainSessionId === undefined ? undefined : live.liveParent(locusMainSessionId)
           if (parent === undefined) throw new LocusAccessRefusal('LOCUS_BUSY', BUSY_RELEASE)
           try {
-            await live.drainChildren(parent, [row.sessionId])
+            await live.releaseChild(parent, row.sessionId)
           } catch (error) {
             throw new LocusAccessRefusal('LOCUS_BUSY', BUSY_RELEASE, { cause: error })
           }
-          if (live.isLive(row.sessionId)) throw new LocusAccessRefusal('LOCUS_BUSY', BUSY_NOT_EXITED)
         }
 
+        const assertExited = () => {
+          if (live.isLive(row.sessionId)) throw new LocusAccessRefusal('LOCUS_BUSY', BUSY_NOT_EXITED)
+        }
+        assertExited()
         let written: LocusRowV20
         try {
           written = await repository.setAccessMode(
@@ -188,8 +190,10 @@ export function createLocusAccessMutation<Parent>(ports: LocusAccessMutationPort
             request.mode,
             request.actorId,
             now(),
+            assertExited,
           )
         } catch (error) {
+          if (error instanceof LocusAccessRefusal) throw error
           throw fromPort(error)
         }
         return {

@@ -70,7 +70,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     const session = makeSession(id, child ? 'main' : undefined)
     if (child) session.header.cwd = main.session.header.cwd
     sessions.set(id, session)
-    const agent: any = { id, session, followup: vi.fn(), whenIdle: async () => {} }
+    const agent: any = { id, session, inbox: { nextTurn: [], nextStep: [] }, followup: vi.fn(), whenIdle: async () => {} }
     const scoped = createScope(agentFactoryContext, agent)
     agent.ctx = scoped.ctx
     agents.set(id, agent)
@@ -135,31 +135,35 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
       workspaceRoot: session.header.cwd,
     }),
   })
-  const queue = vi.fn(async () => 'later-inbox')
+  const queue = vi.fn(async () => ({ messageId: 'later-inbox' }))
   const sendMessage = vi.fn(async () => ({}))
+  const drain = vi.fn(async (_parent: unknown, children: readonly string[]) => { for (const id of children) agents.delete(id) })
   let firstTool: ((agent: any) => Promise<void>) | undefined
   let apiReturned = false
   const start = vi.fn(async (spec: any) => {
-    expect(spec.request.parent).toBe(main)
+    expect(spec.parent).toBe(main)
     const child = addAgent(spec.childId, true)
-    // DSH 0.2.1 persists the independent preset selection with the child; there
-    // is no request-level tool filter any more (a stale field would be ignored).
-    expect(spec.request).not.toHaveProperty('toolFilter')
-    expect(spec.request.agentPreset).toBe(LOCUS_CHILD_PRESET)
+    expect(spec).not.toHaveProperty('request')
+    expect(spec).not.toHaveProperty('toolFilter')
+    expect(spec.agentPreset).toBe(LOCUS_CHILD_PRESET)
     expect(spec.delivery).toBe('parent')
-    child.session.header.agentPreset = spec.request.agentPreset
+    child.session.header.agentPreset = spec.agentPreset
     await ctx.serial(scopeTarget(child, child), 'agent/created', { agent: child, source: 'create' } as never)
+    ctx.emit('subagent/start' as never, { id: child.id, parentSessionId: main.id, provider: 'spawn', local: true, runId: 'first-run' })
+    const first = { id: 'first-inbox', source: { kind: 'agent-message', form: 'relay', senderSessionId: main.id } }
+    ctx.emit(scopeTarget(child, child), 'agent/inbox/inserted' as never, { agent: child, message: first } as never)
     child.session.append('turn/start', { turn: 1 })
-    ctx.emit(scopeTarget(child, child), 'agent/inbox/claimed' as never, { agent: child, message: { id: 'first-inbox', source: { kind: 'user' } }, turn: 1 } as never)
+    ctx.emit(scopeTarget(child, child), 'agent/inbox/claimed' as never, { agent: child, message: first, turn: 1 } as never)
     await firstTool?.(child)
     apiReturned = true
-    return { childId: child.id, messageId: 'first-inbox', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
+    return { childId: child.id, messageId: first.id, result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: () => drain(main, [child.id]) }
   })
-  const drain = vi.fn(async (_parent: unknown, children: readonly string[]) => { for (const id of children) agents.delete(id) })
+  ctx.provide('sessionPersistence', { stat: async (id: string) => ({ header: sessions.get(id)?.header }) })
   ctx.provide('subagents', {
-    startActivation: start, drainChildren: drain, getProvider: () => ({ inheritsParentContext: false, capabilities: { agentPreset: true } }),
-    listChildren: async (parentId: string) => [...sessions.values()].filter(session => session.header.parentSession === parentId).map(session => ({ id: session.id, parentSessionId: parentId, mode: 'continuable' })), sendMessage,
-    [Symbol.for('dsh.subagent.deliverPrompt')]: queue,
+    startActivation: start, getProvider: () => ({ inheritsParentContext: false, capabilities: { agentPreset: true } }),
+    rootOf: (agent: { id: string; session: ReturnType<typeof makeSession> }) => agent.session.header.parentSession === main.id ? main : agent,
+    listDescendants: async (parentId: string) => [...sessions.values()].filter(session => session.header.parentSession === parentId).map(session => ({ id: session.id, parentId, depth: 1, kind: 'child', mode: 'continuable' })),
+    sendMessage, prompt: queue,
   })
   const replyToTarget = vi.fn(async () => ({ messageId: 'notice-receipt' }))
   const strictPort = lark.createLocusLarkPort()
@@ -430,7 +434,7 @@ describe('actual Host three-tier assembly', () => {
     expect(h.petWorkspace.attachSession).toHaveBeenCalledWith('child')
     expect(h.workspace.attachSession).not.toHaveBeenCalled()
     expect(results).toEqual([false, true])
-    expect(JSON.stringify(h.start.mock.calls[0]![0].request.prompt)).toContain(h.project)
+    expect(JSON.stringify(h.start.mock.calls[0]![0].prompt)).toContain(h.project)
     // A new agent scope stands for native cold reconstruction of the same id.
     const child = h.agents.get('child')
     const restored = { ...child }
@@ -514,7 +518,7 @@ describe('actual Host three-tier assembly', () => {
     expect(h.start).toHaveBeenCalledTimes(1)
     expect(h.queue).not.toHaveBeenCalled()
     expect(h.sendMessage).not.toHaveBeenCalled()
-    expect(h.start.mock.calls[0]![0].request.prompt).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining('original question') })]))
+    expect(h.start.mock.calls[0]![0].prompt).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining('original question') })]))
     if (outcome === 'resolve') {
       expect(bodies).toHaveBeenCalledTimes(1)
       expect(result).toMatchObject({ isError: false })

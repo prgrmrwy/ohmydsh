@@ -8,6 +8,9 @@
  * covered.
  */
 
+import { MessageId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SubagentRunId, type SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindExistingGroup, unbindGroup, type BindDeps } from '../src/host/qa/bind.js'
 import {
@@ -40,26 +43,39 @@ const SESSIONS: BindableSession[] = [
 function seamStub(options: { resumeFails?: boolean } = {}) {
   const started: { childId?: string }[] = []
   const drained: string[] = []
+  const agents = new Map(SESSIONS.map(({ id }) => [id, { id: SessionId(id) } as LiveAgentLike]))
+  let publish: ((info: SubagentRunInfo) => void) | undefined
   const seam: SubagentSeam = {
     agents: {
-      get: (id: string) => ({ id }) as LiveAgentLike,
-      resume: vi.fn(async ({ resumeSessionId }: { resumeSessionId: string }) => {
+      get: id => agents.get(id),
+      resume: vi.fn(async ({ resumeSessionId }) => {
         if (options.resumeFails === true) throw new Error('cannot resume')
-        return { agent: { id: resumeSessionId } as LiveAgentLike, dispose: async () => {} }
+        const agent = { id: resumeSessionId } as LiveAgentLike
+        agents.set(resumeSessionId, agent)
+        return { agent, dispose: async () => {} }
       }),
     },
     subagents: {
-      startActivation: vi.fn(async (spec: { childId?: string }) => {
-        started.push({ ...(spec.childId !== undefined ? { childId: spec.childId } : {}) })
-        return { childId: spec.childId ?? 'child', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
+      startActivation: vi.fn(async spec => {
+        const childId = spec.childId ?? SessionId('qa-child')
+        started.push({ childId })
+        agents.set(childId, {
+          id: childId,
+          session: { header: { parentSession: spec.parent.id, origin: 'subagent' } },
+        } as LiveAgentLike)
+        publish?.({ id: childId, runId: SubagentRunId('qa-run'), provider: spec.provider, local: true, parentSessionId: spec.parent.id })
+        return {
+          childId, name: 'qa', messageId: MessageId('qa-seed'),
+          result: Promise.resolve({ output: [], stopReason: 'completed' as const }),
+          dispose: async () => { drained.push(childId); agents.delete(childId) },
+        }
       }),
-      drainChildren: vi.fn(async (_p: LiveAgentLike, ids: readonly string[]) => {
-        drained.push(...ids)
-      }),
-      listChildren: vi.fn(async () => []),
+      rootOf: agent => agents.get(agent.session?.header.parentSession ?? agent.id)!,
     },
-    queuePrompt: vi.fn(async () => 'm'),
-    onChildSettled: () => () => undefined,
+    onChildStarted: listener => { publish = listener; return () => { publish = undefined } },
+    queuePrompt: vi.fn(async () => MessageId('m')),
+    onPromptClaimed: () => () => undefined,
+    onTurnEnded: () => () => undefined,
   }
   return { seam, started, drained }
 }
@@ -282,7 +298,7 @@ describe('a failed write releases the child', () => {
 
     await expect(
       bindExistingGroup(d, { chatId: CHAT, prefix: 'abc123d' }),
-    ).rejects.toThrow(/已回收子代理/)
+    ).rejects.toThrow(/子代理已退出/)
 
     // Nothing was created in Lark, so rollback is just releasing the child —
     // there is no stranded group, unlike the create path.

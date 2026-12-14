@@ -158,10 +158,21 @@ export function createLocusLazyChildCreator(deps: LocusLazyChildDeps): LocusLazy
       const childSessionId = reservation.childSessionId
       const adapter = deps.createAdapter()
 
-      /** Undo whatever creation left, in the only safe order: revert publication, then drop the reservation. */
+      const finishRollback = () => {
+        if (deps.staging.inspect(childSessionId) !== undefined) {
+          try { deps.staging.abort(reservation) } catch { /* already gone */ }
+        }
+        adapter.dispose()
+      }
+
+      /** Keep the original binding and recovery debt when exact release cannot be proved. */
       const unwind = async (compensateChild: boolean, retryText = false): Promise<boolean> => {
         let clean = true
         try {
+          if (compensateChild) {
+            const released = await adapter.compensateChild({ reason: 'locus lazy creation rollback' })
+            if (!released.ok) throw new Error(released.reason)
+          }
           if (retryText) {
             await input.retryText!(childSessionId)
             published = false
@@ -171,19 +182,14 @@ export function createLocusLazyChildCreator(deps: LocusLazyChildDeps): LocusLazy
           }
         } catch (error) {
           clean = false
-          log(`locus lazy child ${childSessionId}: publication revert failed (${describe(error)})`)
-        }
-        if (compensateChild) {
-          const released = await adapter.compensateChild({ reason: 'locus lazy creation rollback' })
-          if (!released.ok) {
-            clean = false
-            log(`locus lazy child ${childSessionId}: compensation failed (${released.reason})`)
+          log(`locus lazy child ${childSessionId}: rollback failed (${describe(error)})`)
+          if (compensateChild) {
+            try { await input.recoveryDebt?.(childSessionId) } catch (debtError) {
+              log(`locus lazy child ${childSessionId}: recovery debt failed (${describe(debtError)})`)
+            }
           }
         }
-        if (deps.staging.inspect(childSessionId) !== undefined) {
-          try { deps.staging.abort(reservation) } catch { /* already gone */ }
-        }
-        adapter.dispose()
+        finishRollback()
         return clean
       }
 
@@ -201,12 +207,11 @@ export function createLocusLazyChildCreator(deps: LocusLazyChildDeps): LocusLazy
       }
 
       if (!created.ok) {
-        if (created.reason === 'image-route-cleanup-unproven') {
+        if (created.reason === 'image-route-cleanup-unproven' || created.reason === 'child-cleanup-unproven') {
           try { await input.recoveryDebt?.(childSessionId) } catch (error) {
             log(`locus lazy child ${childSessionId}: recovery debt failed (${describe(error)})`)
           }
-          adapter.dispose()
-          deps.staging.abort(reservation)
+          finishRollback()
           return { ok: false, reason: 'rollback-failed', retryable: false }
         }
         const retryText = created.reason === 'image-route-unsupported' && input.retryText !== undefined

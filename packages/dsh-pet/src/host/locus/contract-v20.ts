@@ -502,6 +502,8 @@ export interface LocusRepositoryPortV20 {
     mode: LocusAccessModeV20,
     grantedBy: string,
     now: number,
+    /** Recheck runtime absence synchronously inside the queued CAS. */
+    assertExited?: () => void,
   ): Promise<LocusRowV20>
   /**
    * D8 assembly: record that `composeLocusChild` applied the row's

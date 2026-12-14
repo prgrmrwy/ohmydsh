@@ -101,6 +101,8 @@ export interface LocusDeliveryClaimLookup {
     readonly childSessionId: string
     readonly messageId: string
   }): LocusClaimedDelivery | undefined
+  /** Resolve the initial relay only after the runtime has attested its exact inbox id. */
+  findInitialRelay?: LocusDeliveryClaimLookup['find']
 }
 
 /**
@@ -170,6 +172,8 @@ export interface LocusInboxClaim {
    * fail-closed rather than silently gain reply authority.
    */
   readonly sourceKind?: string
+  /** Set only for the official relay observed in the exact creation window. */
+  readonly initialRelay?: boolean
 }
 
 /** One turn end reported by the runtime. */
@@ -631,19 +635,16 @@ export function createLocusTurnObserver(
     }
     const key = turnKey(claim.childSessionId, claim.turn)
     if (ended.has(key)) return
-    // Host-injected context and agent-to-agent relays share the child's turn
-    // but have no Feishu routing target of their own. Ignore them entirely:
-    // retaining either as unresolved/foreign would mark the turn mixed and
-    // strip reply authority from an otherwise valid Delivery. Ignoring is safe
-    // because a durable Feishu Delivery is always claimed as `user`.
-    if (isNonRoutingContextClaim(claim.sourceKind)) {
+    const initialRelay = claim.sourceKind === 'agent-message' && claim.initialRelay === true
+    // Only the release-pinned first relay and ordinary user inputs can be Delivery claims.
+    if (!initialRelay && isNonRoutingContextClaim(claim.sourceKind)) {
       ports.log?.(claim.sourceKind === 'agent-message' ? 'claim-agent-context' : 'claim-host-context')
       return
     }
     // A Delivery claim must carry the explicit participant source. Missing or
     // unknown source metadata is not proof of a Feishu/user message and must
     // never be upgraded by a matching inbox id into lifecycle authority.
-    if (claim.sourceKind !== 'user') {
+    if (claim.sourceKind !== 'user' && !initialRelay) {
       const observed = ensureTurn(claim)
       observed.foreign.add(claim.messageId)
       observed.mixed = true
@@ -662,10 +663,8 @@ export function createLocusTurnObserver(
 
     let delivery: LocusClaimedDelivery | undefined
     try {
-      delivery = ports.lookup.find({
-        childSessionId: claim.childSessionId,
-        messageId: claim.messageId,
-      })
+      const input = { childSessionId: claim.childSessionId, messageId: claim.messageId }
+      delivery = ports.lookup.find(input) ?? (initialRelay ? ports.lookup.findInitialRelay?.(input) : undefined)
     } catch {
       observed.foreign.add(claim.messageId)
       observed.mixed = true
@@ -720,7 +719,7 @@ export function createLocusTurnObserver(
   }
 
   const releaseClaimed = ports.onClaimed((claim: LocusInboxClaim) => {
-    if (claim !== null && typeof claim === 'object' && claim.sourceKind === 'agent-message') {
+    if (claim !== null && typeof claim === 'object' && claim.sourceKind === 'agent-message' && claim.initialRelay !== true) {
       admitAgentContinuation(claim)
       return
     }

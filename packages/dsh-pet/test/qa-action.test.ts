@@ -7,8 +7,11 @@
  * steps have landed.
  */
 
+import { MessageId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SubagentRunId, type SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createQaGroup, qaGroupName } from '../src/host/qa/action.js'
+import { createQaGroup, forkQaChild, qaGroupName } from '../src/host/qa/action.js'
 import type { LarkClient } from '../src/host/channel/lark.js'
 import type { LiveAgentLike, SubagentSeam } from '../src/host/qa/subagents.js'
 import { openPetHarness, type PetHarness } from './harness.js'
@@ -26,14 +29,14 @@ const CREATED_CHAT = 'oc_created000000000000000000000000'
 
 /** A live parent Agent as the seam hands it around. */
 function liveAgent(id = SOURCE_SESSION): LiveAgentLike {
-  return { id }
+  return { id: SessionId(id) } as LiveAgentLike
 }
 
 interface SeamStub {
   readonly seam: SubagentSeam
   readonly started: { childId?: string; label: string }[]
   readonly drained: string[]
-  settleListener?: (info: { id: string; stopReason?: string }) => void
+  readonly agents: Map<string, LiveAgentLike>
 }
 
 /** A seam whose behaviour each test can bend. */
@@ -46,35 +49,49 @@ function seamStub(
 ): SeamStub {
   const started: { childId?: string; label: string }[] = []
   const drained: string[] = []
+  const agents = new Map<string, LiveAgentLike>()
+  let publish: ((info: SubagentRunInfo) => void) | undefined
   const stub: SeamStub = {
     started,
     drained,
+    agents,
     seam: {
       agents: {
-        get: (id: string) => (options.resident === false ? undefined : liveAgent(id)),
-        resume: vi.fn(async ({ resumeSessionId }: { resumeSessionId: string }) => {
+        get: id => {
+          if (!agents.has(id) && options.resident !== false && !started.some(child => child.childId === id)) {
+            agents.set(id, liveAgent(id))
+          }
+          return agents.get(id)
+        },
+        resume: vi.fn(async ({ resumeSessionId }) => {
           if (options.resumeFails === true) throw new Error('cannot resume')
-          return { agent: liveAgent(resumeSessionId), dispose: async () => {} }
+          const agent = liveAgent(resumeSessionId)
+          agents.set(resumeSessionId, agent)
+          return { agent, dispose: async () => {} }
         }),
       },
       subagents: {
-        startActivation: vi.fn(async (spec: { childId?: string; label: string }) => {
+        startActivation: vi.fn(async spec => {
           if (options.startFails !== undefined) throw options.startFails
-          started.push({ ...(spec.childId !== undefined ? { childId: spec.childId } : {}), label: spec.label })
-          return { childId: spec.childId ?? 'child-generated', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
+          const childId = spec.childId ?? SessionId('child-generated')
+          started.push({ childId, label: spec.label })
+          agents.set(childId, {
+            id: childId,
+            session: { header: { parentSession: spec.parent.id, origin: 'subagent' } },
+          } as LiveAgentLike)
+          publish?.({ id: childId, runId: SubagentRunId('qa-run'), provider: spec.provider, local: true, parentSessionId: spec.parent.id })
+          return {
+            childId, name: 'qa', messageId: MessageId('qa-seed'),
+            result: Promise.resolve({ output: [], stopReason: 'completed' as const }),
+            dispose: async () => { drained.push(childId); agents.delete(childId) },
+          }
         }),
-        drainChildren: vi.fn(async (_parent: LiveAgentLike, ids: readonly string[]) => {
-          drained.push(...ids)
-        }),
-        listChildren: vi.fn(async () => []),
+        rootOf: agent => agents.get(agent.session?.header.parentSession ?? agent.id)!,
       },
-      queuePrompt: vi.fn(async () => 'message-1'),
-      onChildSettled: listener => {
-        stub.settleListener = listener
-        return () => {
-          stub.settleListener = undefined
-        }
-      },
+      onChildStarted: listener => { publish = listener; return () => { publish = undefined } },
+      queuePrompt: vi.fn(async () => MessageId('message-1')),
+      onPromptClaimed: () => () => undefined,
+      onTurnEnded: () => () => undefined,
     },
   }
   return stub
@@ -264,6 +281,82 @@ describe('a QA group transaction that fails', () => {
     expect(repository.getChatBinding(CREATED_CHAT)).toBeUndefined()
   })
 
+  it.each(['parent', 'child'] as const)('does not release a replacement %s on compensation', async replaced => {
+    harness = await ready()
+    const runtime = seamStub()
+    const client = larkStub()
+    vi.mocked(client.createChat).mockImplementationOnce(async () => {
+      const id = replaced === 'parent' ? SOURCE_SESSION : runtime.started[0]!.childId!
+      runtime.agents.set(id, { ...runtime.agents.get(id)! })
+      throw new Error('lark refused')
+    })
+    await expect(createQaGroup({ repository: harness.repository, client, seam: runtime.seam }, {
+      sessionId: SOURCE_SESSION,
+    })).rejects.toThrow(/无法确认子代理已退出/)
+    expect(runtime.drained).toEqual([])
+    expect(runtime.agents.has(runtime.started[0]!.childId!)).toBe(true)
+    expect(harness.repository.listChatBindings()).toEqual([])
+  })
+
+  it('archives an unbound Task and releases only its own child after a binding write fails', async () => {
+    harness = await ready()
+    const runtime = seamStub()
+    const sibling = { ...liveAgent('qa-sibling'), session: { header: { origin: 'subagent', parentSession: SOURCE_SESSION } } } as LiveAgentLike
+    runtime.agents.set(sibling.id, sibling)
+    vi.spyOn(harness.repository, 'putChatBinding').mockRejectedValueOnce(new Error('write failed'))
+    await expect(createQaGroup({ repository: harness.repository, client: larkStub(), seam: runtime.seam }, {
+      sessionId: SOURCE_SESSION,
+    })).rejects.toThrow(/子代理已退出/)
+    expect(runtime.agents.get(sibling.id)).toBe(sibling)
+    expect(runtime.drained).toEqual([runtime.started[0]!.childId])
+    const [task] = harness.repository.listTasks()
+    expect(task?.archivedAt).toBeDefined()
+    expect(harness.repository.getChatBinding(CREATED_CHAT)).toBeUndefined()
+  })
+
+  it('compensates a reserved activation with an invalid acceptance receipt', async () => {
+    harness = await ready()
+    const runtime = seamStub()
+    const client = larkStub()
+    const start = vi.mocked(runtime.seam.subagents.startActivation)
+    const original = start.getMockImplementation()!
+    start.mockImplementationOnce(async spec => ({ ...await original(spec), messageId: MessageId(' ') }))
+    await expect(createQaGroup({ repository: harness.repository, client, seam: runtime.seam }, {
+      sessionId: SOURCE_SESSION,
+    })).rejects.toThrow(/did not accept the reserved child prompt/)
+    expect(runtime.drained).toEqual([runtime.started[0]!.childId])
+    expect(client.createChat).not.toHaveBeenCalled()
+  })
+
+  it('reports unconfirmed compensation when dispose leaves the child resident', async () => {
+    harness = await ready()
+    const runtime = seamStub()
+    const client = larkStub({ createFails: new Error('lark refused') })
+    const start = vi.mocked(runtime.seam.subagents.startActivation)
+    const original = start.getMockImplementation()!
+    const dispose = vi.fn(async () => undefined)
+    start.mockImplementationOnce(async spec => ({ ...await original(spec), dispose }))
+    await expect(createQaGroup({ repository: harness.repository, client, seam: runtime.seam }, {
+      sessionId: SOURCE_SESSION,
+    })).rejects.toThrow(/无法确认子代理已退出/)
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(runtime.agents.has(runtime.started[0]!.childId!)).toBe(true)
+    expect(harness.repository.getChatBinding(CREATED_CHAT)).toBeUndefined()
+  })
+
+  it('releases the published activation when creation is cancelled after acceptance', async () => {
+    harness = await ready()
+    const runtime = seamStub()
+    const parent = runtime.seam.agents.get(SessionId(SOURCE_SESSION))!
+    const controller = new AbortController()
+    const cancelled = new Error('QA action cancelled')
+    await expect(forkQaChild({ repository: harness.repository, client: larkStub(), seam: runtime.seam,
+      attachToWorkspace: async () => controller.abort(cancelled),
+    }, { childId: 'qa-cancelled', label: 'QA', parent, source: { sessionId: SOURCE_SESSION }, signal: controller.signal }))
+      .rejects.toBe(cancelled)
+    expect(runtime.drained).toEqual(['qa-cancelled'])
+  })
+
   it('refuses when no owner is configured', async () => {
     const created = await openPetHarness()
     harness = created
@@ -299,13 +392,7 @@ describe('the child is told where it may work', () => {
   it('states the managed execution root in the seed prompt', async () => {
     harness = await ready()
     const seam = seamStub()
-    const prompts: string[] = []
-    vi.mocked(seam.seam.subagents.startActivation).mockImplementation(
-      async (spec: { childId?: string; request: { prompt: { text: string }[] } }) => {
-        prompts.push(spec.request.prompt[0]?.text ?? '')
-        return { childId: spec.childId ?? 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
-      },
-    )
+    const start = vi.mocked(seam.seam.subagents.startActivation)
 
     await createQaGroup(
       { repository: harness.repository, client: larkStub(), seam: seam.seam },
@@ -316,9 +403,12 @@ describe('the child is told where it may work', () => {
     // REPOSITORY ROOT while the real execution root lives in a binding the
     // child does not inherit. Without this statement the child would take the
     // main checkout for its working directory.
-    expect(prompts[0]).toContain('/repo/.worktrees/pet-2')
-    expect(prompts[0]).toContain('ws/pet-2')
-    expect(prompts[0]).toContain('不是你该干活的地方')
+    const seed = start.mock.calls[0]?.[0].prompt[0]
+    expect(seed).toHaveProperty('type', 'text')
+    const text = seed?.type === 'text' ? seed.text : undefined
+    expect(text).toContain('/repo/.worktrees/pet-2')
+    expect(text).toContain('ws/pet-2')
+    expect(text).toContain('不是你该干活的地方')
   })
 
   it('persists the execution root on the binding', async () => {
@@ -340,13 +430,7 @@ describe('the child is told where it may work', () => {
   it('says nothing about directories for an unbound source session', async () => {
     harness = await ready()
     const seam = seamStub()
-    const prompts: string[] = []
-    vi.mocked(seam.seam.subagents.startActivation).mockImplementation(
-      async (spec: { childId?: string; request: { prompt: { text: string }[] } }) => {
-        prompts.push(spec.request.prompt[0]?.text ?? '')
-        return { childId: spec.childId ?? 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }
-      },
-    )
+    const start = vi.mocked(seam.seam.subagents.startActivation)
 
     const result = await createQaGroup(
       { repository: harness.repository, client: larkStub(), seam: seam.seam },
@@ -355,7 +439,9 @@ describe('the child is told where it may work', () => {
 
     // The ordinary non-worktree case: the child works where its cwd points,
     // and inventing a constraint would be wrong.
-    expect(prompts[0]).not.toContain('受管执行目录')
+    const seed = start.mock.calls[0]?.[0].prompt[0]
+    expect(seed).toHaveProperty('type', 'text')
+    expect(seed?.type === 'text' ? seed.text : undefined).not.toContain('受管执行目录')
     expect(harness.repository.getChatBinding(result.chatId)?.qaExecutionRoot).toBeUndefined()
   })
 })

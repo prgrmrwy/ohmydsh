@@ -118,11 +118,18 @@ describe('first-delivery publication on the real v20 repository (temp SQLite)', 
     })
   })
 
-  it('an unprovable release leaves blocking recovery debt', async () => {
+  it.each([false, true])('an unprovable release preserves the binding and records blocking debt (published=%s)', async published => {
     await scenario(async ({ repo, publication }) => {
-      await publication.publish('session-0')
+      if (published) await publication.publish('session-0')
       await publication.recoveryDebt('session-0')
       expect(repo.hasFirstDeliveryRecoveryDebt('locus-1')).toBe(true)
+      await expect(repo.failBeforeDispatch({
+        deliveryId: 'd1', reason: 'child-rollback-failed',
+        correlation: { endpoint, locusId: 'locus-1', sessionId: 'session-0' },
+      })).resolves.toBe(false)
+      expect(repo.getRow(endpoint)).toMatchObject({ state: published ? 'active' : 'not-created', sessionId: 'session-0', revision: 3 })
+      expect(repo.getDelivery('d1')).toMatchObject({ sessionId: 'session-0', status: 'current' })
+      expect(repo.getDelivery('d2')).toMatchObject({ sessionId: 'session-0', status: 'accepted' })
     })
   })
 })

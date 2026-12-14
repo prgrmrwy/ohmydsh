@@ -16,9 +16,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { SessionId } from '@deepseek-ai/dsh-session'
 import { PetError } from '../errors.js'
-import { forkQaChild, qaGroupName, type QaActionDeps, type QaSource } from './action.js'
+import { forkQaChild, qaGroupName, retireUnboundTask, type QaActionDeps, type QaSource } from './action.js'
+import { resolveLiveParent } from './subagents.js'
 import { archiveStale, chatOccupancy, qaScopeKeyOf, sessionOccupancy } from './occupancy.js'
 import { displayShortId, resolveSessionByPrefix, type BindableSession } from './resolve-session.js'
 import { TERMINAL_TASK_STATUSES, type PetTaskRecord } from '../../wire.js'
@@ -140,14 +140,7 @@ export async function bindExistingGroup(
   await archiveStale(repository, byChat)
   await archiveStale(repository, bySession)
 
-  const targetSessionId = SessionId(target.id)
-  const parent = deps.seam.agents.get(targetSessionId)
-  const liveParent =
-    parent ??
-    (await deps.seam.agents
-      .resume({ resumeSessionId: targetSessionId })
-      .then(handle => handle?.agent ?? deps.seam.agents.get(targetSessionId))
-      .catch(() => undefined))
+  const liveParent = await resolveLiveParent(deps.seam, target.id)
   if (liveParent === undefined) {
     return {
       ok: false,
@@ -175,7 +168,7 @@ export async function bindExistingGroup(
     ...(worktree !== undefined ? { worktree } : {}),
   }
 
-  await forkQaChild(deps, {
+  const release = await forkQaChild(deps, {
     childId,
     label,
     parent: liveParent,
@@ -183,8 +176,9 @@ export async function bindExistingGroup(
     signal: AbortSignal.timeout(BIND_TIMEOUT_MS),
   })
 
+  let task: PetTaskRecord | undefined
   try {
-    const task = await createBoundTask(deps, {
+    task = await createBoundTask(deps, {
       chatId: request.chatId,
       chatName: label,
       childSessionId: childId,
@@ -229,20 +223,11 @@ export async function bindExistingGroup(
       ...(worktree !== undefined ? { executionRoot: worktree.executionRoot } : {}),
     }
   } catch (error) {
-    // Unlike the create path there is no group to strand here — nothing was
-    // created in Lark — so rollback is just releasing the child.
-    try {
-      await deps.seam.subagents.drainChildren(liveParent, [SessionId(childId)])
-    } catch (releaseError) {
-      deps.log?.(
-        `bind rollback could not release child ${childId}: ${
-          releaseError instanceof Error ? releaseError.message : String(releaseError)
-        }`,
-      )
-    }
+    await retireUnboundTask(deps, task)
+    const released = await release()
     throw new PetError(
       'BINDING_INVALID',
-      `绑定失败，已回收子代理：${error instanceof Error ? error.message : String(error)}`,
+      `绑定失败，${released ? '子代理已退出' : '无法确认子代理已退出'}：${error instanceof Error ? error.message : String(error)}`,
     )
   }
 }

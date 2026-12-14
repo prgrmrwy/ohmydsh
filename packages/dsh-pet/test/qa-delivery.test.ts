@@ -1,12 +1,11 @@
 /**
  * QA delivery: an admitted group message becomes one child turn.
  *
- * The invariants under test are the ones the spike warned about: acceptance
- * is not completion, the parent must be live before anything is queued, and a
- * settlement names only the child — so the delivery it belongs to is resolved
- * by FIFO order rather than by anything the runtime hands over.
+ * Feedback follows the accepted message and its owning turn.
  */
 
+import { MessageId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QaDelivery } from '../src/host/qa/delivery.js'
 import type { LarkInboundEvent } from '../src/host/channel/event.js'
@@ -71,6 +70,7 @@ async function withLiveTask(h: PetHarness): Promise<void> {
     updatedAt: 1,
     revision: 0,
   })
+  await h.repository.putChatBinding(qaBinding())
 }
 
 /** One admitted group question. */
@@ -95,45 +95,58 @@ interface Harnessed {
   readonly reactions: { messageId: string; emoji: string }[]
   readonly removed: string[]
   readonly sent: { chatId: string; text: string }[]
-  settle(childId: string, stopReason?: string): Promise<void>
+  settle(index: number, reason?: 'completed' | 'aborted', childId?: string, messageId?: string): Promise<void>
 }
 
 /** Build a delivery over a harness, with the seam and Lark both faked. */
 async function build(
   repositoryHarness: PetHarness,
-  options: { resident?: boolean; resumeFails?: boolean; queueFails?: Error } = {},
+  options: { resident?: boolean; resumeFails?: boolean; queueFails?: Error; finishBeforeReceipt?: boolean } = {},
 ): Promise<Harnessed> {
   const queued: { childId: string; text: string; parentId: string }[] = []
   const reactions: { messageId: string; emoji: string }[] = []
   const removed: string[] = []
   const sent: { chatId: string; text: string }[] = []
-  let listener: ((info: { id: string; stopReason?: string }) => void) | undefined
+  let claimed: Parameters<SubagentSeam['onPromptClaimed']>[0]
+  let ended: Parameters<SubagentSeam['onTurnEnded']>[0]
+  const requests: string[] = []
+  const child = { id: SessionId(CHILD) } as Session
+  const settle: Harnessed['settle'] = async (index, kind = 'completed', childId = CHILD, messageId = `message-${index}`) => {
+    const session = childId === CHILD ? child : { id: SessionId(childId) } as Session
+    claimed({
+      agent: { id: session.id, session } as LiveAgentLike,
+      turn: index + 1,
+      message: { id: MessageId(messageId), source: { kind: 'user', rpcId: requests[index] } } as UserMessage,
+    })
+    ended(session, {
+      type: 'turn/end',
+      data: { turn: index + 1, reason: kind === 'completed' ? { kind } : { kind, reason: { kind: 'user' } } },
+    } as Parameters<typeof ended>[1])
+    await new Promise(resolve => setImmediate(resolve))
+  }
 
+  const parent = { id: SessionId(PARENT) } as LiveAgentLike
+  let parentResident = options.resident !== false
   const seam: SubagentSeam = {
     agents: {
-      get: (id: string) =>
-        options.resident === false ? undefined : ({ id } as LiveAgentLike),
-      resume: vi.fn(async ({ resumeSessionId }: { resumeSessionId: string }) => {
+      get: id => parentResident && id === PARENT ? parent : undefined,
+      resume: vi.fn(async () => {
         if (options.resumeFails === true) throw new Error('cannot resume')
-        return { agent: { id: resumeSessionId } as LiveAgentLike, dispose: async () => {} }
+        parentResident = true
+        return { agent: parent, dispose: async () => {} }
       }),
     },
-    subagents: {
-      startActivation: vi.fn(async () => ({ childId: CHILD, result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined })),
-      drainChildren: vi.fn(async () => undefined),
-      listChildren: vi.fn(async () => []),
-    },
-    queuePrompt: vi.fn(async (parent: LiveAgentLike, childId: string, text: string) => {
+    subagents: { startActivation: vi.fn(), rootOf: vi.fn() },
+    onChildStarted: () => () => undefined,
+    queuePrompt: vi.fn(async (parent, childId, text, requestId) => {
       if (options.queueFails !== undefined) throw options.queueFails
       queued.push({ childId, text, parentId: parent.id })
-      return 'message-1'
+      const index = requests.push(requestId) - 1
+      if (options.finishBeforeReceipt) await settle(index)
+      return MessageId(`message-${index}`)
     }),
-    onChildSettled: fn => {
-      listener = fn
-      return () => {
-        listener = undefined
-      }
-    },
+    onPromptClaimed: listener => { claimed = listener; return () => undefined },
+    onTurnEnded: listener => { ended = listener; return () => undefined },
   }
 
   const client: LarkClient = {
@@ -171,11 +184,7 @@ async function build(
     reactions,
     removed,
     sent,
-    settle: async (childId, stopReason) => {
-      listener?.({ id: childId, ...(stopReason !== undefined ? { stopReason } : {}) })
-      // The listener is fire-and-forget; give its async work a turn to land.
-      await new Promise(resolve => setImmediate(resolve))
-    },
+    settle,
   }
 }
 
@@ -254,25 +263,25 @@ describe('settling a QA turn', () => {
     await f.delivery.deliver(event(), 'q', qaBinding())
     await harness.repository.putChatBinding(qaBinding())
 
-    await f.settle(CHILD, 'completed')
+    await f.settle(0)
 
     expect(f.removed).toEqual(['reaction-1'])
     expect(f.reactions.map(entry => entry.emoji)).toEqual(['OnIt', 'DONE'])
   })
 
-  it('marks a failed stop reason as failed', async () => {
+  it('marks an aborted turn as failed', async () => {
     harness = await openPetHarness()
     await withLiveTask(harness)
     const f = await build(harness)
     await f.delivery.deliver(event(), 'q', qaBinding())
     await harness.repository.putChatBinding(qaBinding())
 
-    await f.settle(CHILD, 'error')
+    await f.settle(0, 'aborted')
 
     expect(f.reactions.map(entry => entry.emoji)).toEqual(['OnIt', 'CRY'])
   })
 
-  it('settles queued questions in arrival order', async () => {
+  it('settles only the question identified by the claim and receipt', async () => {
     harness = await openPetHarness()
     await withLiveTask(harness)
     const f = await build(harness)
@@ -280,14 +289,25 @@ describe('settling a QA turn', () => {
     const first = await f.delivery.deliver(event({ message_id: 'om_q1' }), 'one', qaBinding())
     const second = await f.delivery.deliver(event({ message_id: 'om_q2' }), 'two', qaBinding())
 
-    await f.settle(CHILD, 'completed')
+    await f.settle(0)
 
-    // FIFO: the child's inbox runs them in order, so the first settlement
-    // belongs to the first question — not the most recent one.
     const firstId = first.kind === 'accepted' ? first.invocationId : ''
     const secondId = second.kind === 'accepted' ? second.invocationId : ''
     expect(harness.repository.getInvocationChannel(firstId)?.settledAt).toBeDefined()
     expect(harness.repository.getInvocationChannel(secondId)?.settledAt).toBeUndefined()
+    await f.settle(1, 'completed', CHILD, 'other-message')
+    expect(harness.repository.getInvocationChannel(secondId)?.settledAt).toBeUndefined()
+    await f.settle(1)
+    expect(harness.repository.getInvocationChannel(secondId)?.settledAt).toBeDefined()
+  })
+
+  it('correlates a turn that finishes before the queue returns its receipt', async () => {
+    harness = await openPetHarness()
+    await withLiveTask(harness)
+    const f = await build(harness, { finishBeforeReceipt: true })
+
+    await expect(f.delivery.deliver(event(), 'q', qaBinding())).resolves.toMatchObject({ kind: 'accepted' })
+    expect(f.reactions.map(entry => entry.emoji)).toEqual(['OnIt', 'DONE'])
   })
 
   it('ignores a settlement for a child that is not a QA group', async () => {
@@ -297,7 +317,7 @@ describe('settling a QA turn', () => {
     await f.delivery.deliver(event(), 'q', qaBinding())
     await harness.repository.putChatBinding(qaBinding())
 
-    await f.settle('session-someone-elses-subagent', 'completed')
+    await f.settle(0, 'completed', 'session-someone-elses-subagent')
 
     // The host emits this for every subagent, including ones the user started
     // themselves; reacting to those would decorate unrelated messages.
@@ -312,7 +332,7 @@ describe('settling a QA turn', () => {
 
     // The owner talking to the child directly in the GUI, or the creation
     // seed turn: no delivery to mark, and marking anything would be wrong.
-    await f.settle(CHILD, 'completed')
+    await f.settle(0)
 
     expect(f.reactions).toHaveLength(0)
     expect(f.removed).toHaveLength(0)
@@ -434,6 +454,16 @@ describe('a released binding stops answering', () => {
     // answering — and kept exempting strangers from the allowlist.
     expect(after).toEqual({ kind: 'ignored', reason: 'qa binding released' })
     expect(f.queued).toHaveLength(1)
+  })
+
+  it('refuses a stale binding or a message from a different chat', async () => {
+    harness = await openPetHarness()
+    await withLiveTask(harness)
+    const f = await build(harness)
+    await expect(f.delivery.deliver(event({ chat_id: 'oc-other' }), 'q', qaBinding())).resolves.toMatchObject({ kind: 'ignored' })
+    await expect(f.delivery.deliver(event(), 'q', qaBinding({ boundAt: 2 }))).resolves.toMatchObject({ kind: 'ignored' })
+    expect(f.queued).toEqual([])
+    expect(f.reactions).toEqual([])
   })
 
   it('ignores questions when the binding points at no Task', async () => {

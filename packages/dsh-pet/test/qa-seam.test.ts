@@ -1,202 +1,173 @@
-/**
- * Probing the host for QA support.
- *
- * The probe exists because Pet MUST keep loading on a Host without the
- * subagent seam: a declared dependency would take the whole plugin down,
- * which is the exact failure the lifecycle contract forbids. So every missing
- * piece has to produce a NAMED reason rather than an exception — the wheel
- * shows that reason instead of silently dropping the action.
- */
-
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, vi } from 'vitest'
 import { probeSubagentSeam, resolveLiveParent } from '../src/host/qa/subagents.js'
-import type { HostContextLike, LiveAgentLike, SubagentSeam } from '../src/host/qa/subagents.js'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { HostContextLike, LiveAgentLike } from '../src/host/qa/subagents.js'
 
-/** The symbol the host keys its queue entry point by. */
-const QUEUE = Symbol.for('dsh.subagent.deliverPrompt')
+const CHILD = SessionId('qa-child')
+const PARENT = SessionId('qa-parent')
+const parent = { id: PARENT } as LiveAgentLike
 
-/** A context whose services each test can remove. */
-function hostContext(
-  options: {
-    agents?: unknown
-    subagents?: unknown
-    on?: unknown
-  } = {},
-): HostContextLike {
+function hostContext(overrides: Record<string, unknown> = {}) {
+  const childLookup = vi.fn((): LiveAgentLike | undefined => undefined)
+  const rootOf = vi.fn((_agent: LiveAgentLike) => parent)
+  const parentLookup = vi.fn((): LiveAgentLike | undefined => parent)
+  const resume = vi.fn(async () => ({ agent: parent, dispose: async () => {} }))
+  const listDescendants = vi.fn(async (): Promise<unknown[]> => [
+    { kind: 'child', id: CHILD, parentId: PARENT, depth: 1, mode: 'continuable' },
+  ])
+  const prompt = vi.fn(async () => ({ messageId: 'message-7' }))
+  const releaseObservation = vi.fn()
+  const observeSession = vi.fn(async (): Promise<{ header: unknown; [Symbol.dispose](): void }> => ({
+    header: { origin: 'subagent', id: CHILD, parentSession: PARENT },
+    [Symbol.dispose]: releaseObservation,
+  }))
   const services: Record<string, unknown> = {
-    agents: 'agents' in options ? options.agents : { get: () => undefined, resume: async () => ({ agent: { id: SessionId('qa-seam-resume') }, dispose: async () => {} }) },
-    subagents:
-      'subagents' in options
-        ? options.subagents
-        : {
-            startActivation: async () => ({ childId: 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-            drainChildren: async () => undefined,
-            listChildren: async () => [],
-            [QUEUE]: async () => 'message-1',
-          },
+    agents: { get: (id: string) => id === PARENT ? parentLookup() : childLookup(), resume },
+    subagents: { startActivation: vi.fn(), rootOf, listDescendants, prompt },
+    sessionQuery: { observeSession },
+    ...overrides,
   }
-  const ctx: HostContextLike = {
-    get: name => services[name],
-    ...('on' in options
-      ? (options.on === undefined ? {} : { on: options.on as HostContextLike['on'] })
-      : { on: () => () => undefined }),
-  }
-  return ctx
+  const ctx: HostContextLike = { get: name => services[name], on: () => () => undefined }
+  return { ctx, parentLookup, childLookup, rootOf, resume, listDescendants, prompt, observeSession, releaseObservation }
 }
 
-describe('probing the subagent seam', () => {
-  it('binds every capability when the host has them', () => {
-    const probe = probeSubagentSeam(hostContext())
+function requireSeam(ctx: HostContextLike) {
+  const probe = probeSubagentSeam(ctx)
+  if (!probe.available) throw new Error(probe.diagnostic)
+  return probe.seam
+}
 
-    expect(probe.available).toBe(true)
+function queue(ctx: HostContextLike, author = parent, signal = AbortSignal.timeout(1000)) {
+  return requireSeam(ctx).queuePrompt(author, CHILD, '问题', 'qa-request-7', signal)
+}
+
+function diagnostic(ctx: HostContextLike) {
+  const probe = probeSubagentSeam(ctx)
+  expect(probe.available).toBe(false)
+  return probe.available ? undefined : probe.diagnostic
+}
+
+describe('probing the QA subagent seam', () => {
+  it('probes the official services or returns a named diagnostic', () => {
+    expect(probeSubagentSeam(hostContext().ctx).available).toBe(true)
+    expect(diagnostic(hostContext({ agents: undefined }).ctx)).toContain('agents')
+    expect(diagnostic(hostContext({ subagents: undefined }).ctx)).toContain('subagents')
+    expect(diagnostic(hostContext({ subagents: { startActivation() {}, rootOf() {}, sendMessage() {} } }).ctx)).toContain('prompt')
+    expect(diagnostic(hostContext({ sessionQuery: undefined }).ctx)).toContain('sessionQuery')
+    expect(diagnostic({ get: hostContext().ctx.get! })).toContain('事件')
   })
 
-  it('reports a host without the agents service', () => {
-    const probe = probeSubagentSeam(hostContext({ agents: undefined }))
-
-    expect(probe.available).toBe(false)
-    if (!probe.available) expect(probe.diagnostic).toContain('agents')
+  it('passes the same request identity and cancellation through official queue', async () => {
+    const runtime = hostContext()
+    const signal = AbortSignal.timeout(1000)
+    await expect(queue(runtime.ctx, parent, signal)).resolves.toBe('message-7')
+    expect(runtime.prompt).toHaveBeenCalledWith({
+      childSessionId: CHILD,
+      delivery: 'queue',
+      requestId: 'qa-request-7',
+      content: [{ type: 'text', text: '问题' }],
+    }, signal)
+    expect(runtime.listDescendants).toHaveBeenCalledWith(PARENT, signal)
+    expect(runtime.observeSession).toHaveBeenCalledWith(CHILD, { signal, projectionMode: 'none' })
+    expect(runtime.releaseObservation).toHaveBeenCalledOnce()
   })
 
-  it('reports a host without the subagents service', () => {
-    const probe = probeSubagentSeam(hostContext({ subagents: undefined }))
-
-    expect(probe.available).toBe(false)
-    if (!probe.available) expect(probe.diagnostic).toContain('subagents')
+  it.each([
+    { kind: 'diagnostic', id: CHILD, parentId: PARENT, depth: 1 },
+    { kind: 'child', id: CHILD, parentId: PARENT, depth: 1, mode: 'external' },
+    { kind: 'child', id: CHILD, parentId: 'other', depth: 2, mode: 'continuable' },
+  ])('refuses an unproven catalog entry', async entry => {
+    const runtime = hostContext()
+    runtime.listDescendants.mockResolvedValue([entry])
+    await expect(queue(runtime.ctx)).rejects.toThrow(/catalog/)
+    expect(runtime.prompt).not.toHaveBeenCalled()
   })
 
-  it('reports a subagents service that cannot take host messages', () => {
-    // Present but without the symbol-keyed host entry point — an older or
-    // partial runtime. Detected explicitly rather than crashing at the first
-    // question, which would be hours after the group was created.
-    const probe = probeSubagentSeam(
-      hostContext({
-        subagents: {
-          startActivation: async () => ({ childId: 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-          drainChildren: async () => undefined,
-          listChildren: async () => [],
-        },
-      }),
-    )
-
-    expect(probe.available).toBe(false)
-    if (!probe.available) expect(probe.diagnostic).toContain('deliverPrompt')
+  it('refuses side origin, incorrect direct parent, and a replaced live parent', async () => {
+    const runtime = hostContext()
+    for (const header of [
+      { id: CHILD, origin: 'side', parentSession: PARENT },
+      { id: CHILD, origin: 'subagent', parentSession: 'other' },
+    ]) {
+      runtime.observeSession.mockResolvedValueOnce({ header, [Symbol.dispose]: runtime.releaseObservation })
+      await expect(queue(runtime.ctx)).rejects.toThrow(/identity/)
+    }
+    await expect(queue(runtime.ctx, { ...parent })).rejects.toThrow(/identity/)
+    expect(runtime.prompt).not.toHaveBeenCalled()
+    expect(runtime.releaseObservation).toHaveBeenCalledTimes(2)
   })
 
-  it('reports a host with no event subscription', () => {
-    const probe = probeSubagentSeam(hostContext({ on: undefined }))
-
-    expect(probe.available).toBe(false)
-    // Without settlement events nothing could ever clear a working reaction.
-    if (!probe.available) expect(probe.diagnostic).toContain('事件')
+  it('rejects a receipt without a usable accepted message id', async () => {
+    const runtime = hostContext()
+    runtime.prompt.mockResolvedValueOnce({ messageId: ' ' })
+    await expect(queue(runtime.ctx)).rejects.toThrow(/accepted message id/)
   })
 
-  it('passes host-authored text through the symbol entry point', async () => {
-    const calls: unknown[][] = []
-    const probe = probeSubagentSeam(
-      hostContext({
-        subagents: {
-          startActivation: async () => ({ childId: 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-          drainChildren: async () => undefined,
-          listChildren: async () => [],
-          [QUEUE]: async (...args: unknown[]) => {
-            calls.push(args)
-            return 'message-7'
-          },
-        },
-      }),
-    )
-    expect(probe.available).toBe(true)
-    if (!probe.available) return
-
-    const parent = { id: 'p' }
-    const id = await probe.seam.queuePrompt(parent, 'child', '问题', AbortSignal.timeout(1000))
-
-    expect(id).toBe('message-7')
-    // Content blocks and a durable message source, exactly as the spike
-    // measured the real entry point to expect.
-    expect(calls[0]?.[2]).toEqual([{ type: 'text', text: '问题' }])
-    expect(calls[0]?.[3]).toEqual({ kind: 'user' })
+  it('refuses a replaced parent after awaiting proof', async () => {
+    const runtime = hostContext()
+    runtime.parentLookup.mockReturnValueOnce(parent).mockReturnValue({ ...parent })
+    await expect(queue(runtime.ctx)).rejects.toThrow(/identity/)
+    expect(runtime.prompt).not.toHaveBeenCalled()
   })
 
-  it('forwards only well-formed settlement events', () => {
-    let emit: ((...args: unknown[]) => void) | undefined
-    const probe = probeSubagentSeam(
-      hostContext({
-        on: (_event: string, listener: (...args: unknown[]) => void) => {
-          emit = listener
-          return () => undefined
-        },
-      }),
-    )
-    expect(probe.available).toBe(true)
-    if (!probe.available) return
-    const seen: { id: string; stopReason?: string }[] = []
-    probe.seam.onChildSettled(info => seen.push(info))
-
-    emit?.({ id: 'child-1', stopReason: 'completed' })
-    emit?.(undefined)
-    emit?.({ stopReason: 'completed' })
-
-    // A payload with no child id names nothing to settle; acting on it would
-    // mark an unrelated message.
-    expect(seen).toEqual([{ id: 'child-1', stopReason: 'completed' }])
+  it('requires the direct parent and correct live root for a resident child', async () => {
+    const runtime = hostContext()
+    const child = { id: CHILD, session: { header: { origin: 'subagent', parentSession: PARENT } } } as LiveAgentLike
+    runtime.childLookup.mockReturnValue(child)
+    runtime.rootOf.mockImplementation(agent => agent)
+    await expect(queue(runtime.ctx)).rejects.toThrow(/resident child identity/)
+    runtime.rootOf.mockReturnValue(parent)
+    runtime.childLookup.mockReturnValue({ ...child, session: { header: { origin: 'subagent', parentSession: 'sibling' } } } as unknown as LiveAgentLike)
+    await expect(queue(runtime.ctx)).rejects.toThrow(/resident child identity/)
+    expect(runtime.prompt).not.toHaveBeenCalled()
+    runtime.childLookup.mockReturnValue(child)
+    await expect(queue(runtime.ctx)).resolves.toBe('message-7')
   })
+
+  it('refuses a binding revoked while gathering child proof', async () => {
+    const runtime = hostContext()
+    let authorized = true
+    runtime.observeSession.mockImplementationOnce(async () => {
+      authorized = false
+      return { header: { origin: 'subagent', id: CHILD, parentSession: PARENT }, [Symbol.dispose]: runtime.releaseObservation }
+    })
+    await expect(requireSeam(runtime.ctx).queuePrompt(parent, CHILD, 'q', 'qa-request', AbortSignal.timeout(1000), () => authorized))
+      .rejects.toThrow(/binding changed/)
+    expect(runtime.prompt).not.toHaveBeenCalled()
+  })
+
+  it('cancels before acceptance even if the catalog and query ignore cancellation', async () => {
+    const runtime = hostContext()
+    const controller = new AbortController()
+    runtime.observeSession.mockImplementationOnce(async () => {
+      controller.abort(new Error('cancel QA request'))
+      return { header: { origin: 'subagent', id: CHILD, parentSession: PARENT }, [Symbol.dispose]: runtime.releaseObservation }
+    })
+    await expect(queue(runtime.ctx, parent, controller.signal)).rejects.toThrow('cancel QA request')
+    expect(runtime.prompt).not.toHaveBeenCalled()
+    expect(runtime.releaseObservation).toHaveBeenCalledOnce()
+  })
+
 })
 
 describe('resolving a live parent', () => {
-  /** A seam whose agent registry each test can bend. */
-  function seamWith(agents: SubagentSeam['agents']): SubagentSeam {
-    return {
-      agents,
-      subagents: {
-        startActivation: async () => ({ childId: 'c', result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => undefined }),
-        drainChildren: async () => undefined,
-        listChildren: async () => [],
-      },
-      queuePrompt: async () => 'm',
-      onChildSettled: () => () => undefined,
-    }
-  }
-
   it('uses the resident agent without resuming', async () => {
-    const resume = vi.fn()
-    const seam = seamWith({
-      get: (id: string) => ({ id }) as LiveAgentLike,
-      resume: resume as never,
-    })
-
-    const parent = await resolveLiveParent(seam, 'session-source')
-
-    expect(parent?.id).toBe('session-source')
-    expect(resume).not.toHaveBeenCalled()
+    const runtime = hostContext()
+    await expect(resolveLiveParent(requireSeam(runtime.ctx), PARENT)).resolves.toBe(parent)
+    expect(runtime.resume).not.toHaveBeenCalled()
   })
 
-  it('resumes when the session is not resident', async () => {
-    const seam = seamWith({
-      get: () => undefined,
-      resume: async ({ resumeSessionId }) => ({
-        agent: { id: resumeSessionId } as LiveAgentLike,
-        dispose: async () => {},
-      }),
-    })
-
-    const parent = await resolveLiveParent(seam, 'session-source')
-
-    expect(parent?.id).toBe('session-source')
+  it('rechecks the registry after resuming', async () => {
+    const runtime = hostContext()
+    runtime.parentLookup.mockReturnValueOnce(undefined)
+    await expect(resolveLiveParent(requireSeam(runtime.ctx), PARENT)).resolves.toBe(parent)
+    expect(runtime.resume).toHaveBeenCalledWith({ resumeSessionId: PARENT })
   })
 
-  it('reports an unresumable session as absent rather than throwing', async () => {
-    const seam = seamWith({
-      get: () => undefined,
-      resume: async () => {
-        throw new Error('cannot resume: session persistence is not configured')
-      },
-    })
-
-    // Archived, deleted and persistence-less are indistinguishable here and
-    // equally terminal, so the caller invalidates instead of retrying.
-    await expect(resolveLiveParent(seam, 'gone')).resolves.toBeUndefined()
+  it('reports an unresumable session as absent', async () => {
+    const runtime = hostContext()
+    runtime.parentLookup.mockReturnValue(undefined)
+    runtime.resume.mockRejectedValueOnce(new Error('cannot resume'))
+    await expect(resolveLiveParent(requireSeam(runtime.ctx), PARENT)).resolves.toBeUndefined()
   })
 })

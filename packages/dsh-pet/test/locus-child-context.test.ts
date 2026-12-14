@@ -35,7 +35,7 @@ describe('three-tier child context ownership', () => {
     })
     const adapter = createLocusChildAdapter({
       parent: { get: id => runtime.agents.get(id) as unknown as LocusLiveParent, resume: async () => undefined },
-      subagent: { startActivation: spec => runtime.startActivation(spec as never), getProvider: name => runtime.getProvider(name) },
+      subagent: { startActivation: spec => runtime.startActivation({ ...spec, request: spec } as never), getProvider: name => runtime.getProvider(name) },
     })
     expect(await adapter.createChild({ parentSessionId: 'locus-main', childId: 'child', label: 'entry', prompt: [{ type: 'text', text: 'ENTRY_FINDING' }] })).toMatchObject({ ok: true })
     expect(work.inbox).toEqual([])
@@ -55,7 +55,7 @@ describe('three-tier child context ownership', () => {
   function adapterFor(runtime: FakeOfficialRuntime) {
     return createLocusChildAdapter({
       parent: { get: id => runtime.agents.get(id) as unknown as LocusLiveParent, resume: async () => undefined },
-      subagent: { startActivation: spec => runtime.startActivation(spec as never), getProvider: name => runtime.getProvider(name) },
+      subagent: { startActivation: spec => runtime.startActivation({ ...spec, request: spec } as never), getProvider: name => runtime.getProvider(name) },
     })
   }
 

@@ -85,12 +85,13 @@ class FakeRepository implements LocusAccessRepositoryPort {
     return this.changing.has(locusId)
   }
 
-  async setAccessMode(fence: LocusRowFenceV20, mode: LocusAccessModeV20, grantedBy: string, now: number): Promise<LocusRowV20> {
+  async setAccessMode(fence: LocusRowFenceV20, mode: LocusAccessModeV20, grantedBy: string, now: number, assertExited?: () => void): Promise<LocusRowV20> {
     this.calls.setAccessMode += 1
     await this.holdCas
     const row = this.rows.get(fence.expectedLocusId)
     if (row === undefined) throw coded('LOCUS_NOT_FOUND')
     if (row.revision !== fence.expectedRevision) throw coded('LOCUS_CONFLICT')
+    assertExited?.()
     const { verifiedAt: _cleared, ...rest } = row
     const next = { ...rest, accessMode: mode, grantedBy, revision: row.revision + 1, updatedAt: now } as LocusRowV20
     this.rows.set(row.locusId, next)
@@ -111,7 +112,7 @@ function livePort(world: SiblingChildren, overrides: Partial<LocusAccessLivePort
     liveParent: id => (id === world.parent.id ? world.parent : undefined),
     isTurnIdle: id => !turnBusy.has(id),
     hasPendingInput: id => inbox.has(id),
-    drainChildren: (parent, ids) => world.drainChildren(parent, ids),
+    releaseChild: (parent, id) => world.drainChildren(parent, [id]),
     ...overrides,
   }
 }
@@ -200,6 +201,22 @@ describe('Locus 访问模式: access-mutation (D8)', () => {
     expect(error.code).toBe('LOCUS_CONFLICT')
     expect(world.live.has('session-a')).toBe(false)
     expect(repository.rows.get('locus-a')).toMatchObject({ accessMode: 'read-only' })
+    expect(repository.changing.has('locus-a')).toBe(false)
+  })
+
+  it('rechecks absence inside the queued CAS if the target has returned after release', async () => {
+    const { repository, world, mutation } = setup()
+    const gate = Promise.withResolvers<void>()
+    repository.holdCas = gate.promise
+    const change = refusal(mutation.set({ locusId: 'locus-a', mode: 'danger-full-access', actorId: 'ou-owner' }))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(world.live.has('session-a')).toBe(false)
+    expect(repository.calls.setAccessMode).toBe(1)
+    world.live.add('session-a')
+    gate.resolve()
+
+    expect((await change).code).toBe('LOCUS_BUSY')
+    expect(repository.rows.get('locus-a')).toMatchObject({ accessMode: 'read-only', revision: 3 })
     expect(repository.changing.has('locus-a')).toBe(false)
   })
 

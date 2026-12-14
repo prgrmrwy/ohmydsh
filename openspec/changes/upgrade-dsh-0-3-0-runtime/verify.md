@@ -124,6 +124,14 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - Node 24.22.3，Memex 0.5.0。工作区类型检查和构建通过。`npm exec -w packages/dsh-memex -- vitest run --exclude '**/eval-connection-live.test.ts'` 通过 138 个文件 945 项，避开日常 Host。设 `$P` 为隔离验证目录，`MEMEX_TEST_HOST_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-memex -- vitest run test/eval-{production,connection}-runtime.test.ts` 使用独立官方 0.3.0-rc.1 依赖图，2/2 通过。
 - 生产评估离线执行 6 个顶层条件、8 回合、12 个裁判，覆盖退役后采集失败的同 Host 续跑。JSONL 核对提供者实现、版本、格式与物理文件。专用父关闭 Team，裁判核对直接父、树根、启动来源、实际消息和实例释放。缺少委派描述符的反例模拟 side 形态。`continuable` 记录仍可持久化，未证明外部操作者无法另行冷唤醒。认证测试采用官方 `webserver/authorize` 和 Peer，cookie 验证器为模拟实现，不覆盖真实签发流程。
 
+## Pet 存储与 Locus 队列（3.7）
+
+- Node 24.22.3，工作区官方 0.3.0-rc.1 组件。`npm exec -w packages/dsh-pet -- vitest run test/{session-title-projection,pet-storage-backend,sqlite-composition}.test.ts` 通过 28 项。独立读写上下文复用 SQLite 检查点和 zstd JSONL。只查 `title`，当前格式、模拟的较低格式和已知空标题均无正文解码。生命周期不符与更高格式各只读一次正文，使用 `projectionMode: 'none'`，所有路径均未唤醒会话。
+- `npm exec -w packages/dsh-pet -- vitest run test/locus-{official-queue-turn,child-preset-runtime,access-mode,capacity,child-context,child-contract,child,first-image-fallback,lazy-child,settlement-notify,turn-observer}.test.ts` 通过 167 项。官方队列用模拟模型、空预设和手动发布的首条 Delivery，经过真实 Pet 创建端口、认领和持久绑定。父消息续进 A，已受理的 B 在 A 运行期间未认领，下一轮才以 `user` 认领，UUID 与官方回执、持久记录相同。独立预设测试核对冷恢复和忙时排队的请求 `requestId` 与认领 `rpcId`，旧创建句柄不能释放冷恢复对象，定向释放不影响兄弟。
+
+- 补测已提交创建预留后释放失败、插入与来源冲突、已入队未认领的图片拒绝。前者保留恢复债务及原 ID，后两者不允许按预投递失败重试。`DSH_PET_QA_OFFICIAL_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-pet -- vitest run test/qa- test/locus-{lazy-child,child,first-image-fallback,child-preset-runtime,official-queue-turn}.test.ts` 15 文件 200 项通过，含 130 项 QA。官方 fork 与模拟模型经独立 Context 重开 JSONL，冷追问和忙时追加分别在第 2、3 轮认领，第 3 轮取消后冷读为 `aborted`。覆盖重启后新提交的请求，未证明重启前在途反馈可恢复。旧 QA 未接回生产入口，默认问答群仍走 Locus。
+- 全量 Locus 首轮 44 项失败，补齐测试宿主的 `ctx.get`、精确对象和持久头后，Collab 相关 40 项消除。修复首投边界前复跑为 1763 通过、24 跳过、4 失败。剩余 4 项在 `locus-host-wiring.test.ts`，连同 `tsc --noEmit` 的 6 处旧认证接口错误由 3.9 复验，尚未证明受控停机 HTTP 可用。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

@@ -1,4 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
+import Loader from '@deepseek-ai/cordis-plugin-loader'
+import PresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionData from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -21,7 +23,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { LocusChannelController } from '../src/host/channel/locus-controller.js'
-import { adaptLocusInboxPort, createLocusChildAdapter } from '../src/host/locus/child.js'
+import { probeLocusChildPorts, createLocusChildAdapter } from '../src/host/locus/child.js'
+import { createFirstPromptRegistry } from '../src/host/locus/first-prompt.js'
 import { createLocusChildDelivery } from '../src/host/locus/child-delivery.js'
 import { createLocusTurnObserver, type LocusInboxClaim, type LocusTurnEnd } from '../src/host/locus/turn-observer.js'
 import { replyChild } from '../src/host/collab/locus-tools.js'
@@ -59,7 +62,9 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
       }
     }())
     await ctx.plugin(Loop, { agents: null, maxParallelToolCalls: 1 })
-    // DSH 0.2.1 subagent runtime injects workingDirectory (which injects fs).
+    await ctx.plugin(Loader)
+    await ctx.plugin(PresetRegistry, { default: 'locus-base' })
+    for (const id of ['locus-base', 'locus-child']) await ctx.agentPresets.register({ id, plugins: [] })
     await ctx.plugin(FsLocal, { cwd: realpathSync(tmpdir()) }); await ctx.plugin(WorkingDirectory, { defaultDirectory: realpathSync(tmpdir()) })
     await ctx.plugin(Subagents)
     await ctx.plugin(Spawn)
@@ -76,19 +81,32 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
     }
     const parent = await ctx.agentLoop.create(SessionId(mainId), { provider: 'fake', model: 'text' })
     const correlation = { endpoint: initial.endpoint, locusId: initial.locusId, sessionId: childId }
-    const claims: LocusInboxClaim[] = []
+    const probe = probeLocusChildPorts(ctx)
+    if (!probe.available) throw new Error(probe.diagnostic)
+    const { ports } = probe
+    const first = createFirstPromptRegistry({
+      async bindQueued({ deliveryId, executionId }, inboxMessageId) {
+        await world.durable.bindQueued({ deliveryId, ...correlation, executionId, inboxMessageId, queuedAt: 1003 })
+      },
+    })
+    const queue = vi.spyOn(ctx.subagents, 'prompt')
+    const claims: Array<LocusInboxClaim & { rpcId?: string }> = []
     let claim!: (value: LocusInboxClaim) => void
     let ended!: (value: LocusTurnEnd) => void
     turns = createLocusTurnObserver({
       onClaimed: listener => { claim = listener; return () => {} }, onTurnEnd: listener => { ended = listener; return () => {} },
-      lookup: { find: input => {
+      lookup: { findInitialRelay: input => first.resolve(input), find: input => {
         const delivery = world.durable.findDeliveryByInboxMessageId(input.messageId)
         return delivery?.executionId ? { deliveryId: delivery.deliveryId, executionId: delivery.executionId, correlation: { endpoint: delivery.endpoint, locusId: delivery.locusId, sessionId: delivery.sessionId } } : undefined
       } },
     })
     ctx.on('agent/inbox/claimed', event => {
       if (event.agent.id !== childId) return
-      const value = { childSessionId: childId, messageId: String(event.message.id), turn: event.turn, sourceKind: event.message.source?.kind }
+      const source = event.message.source
+      const value = { childSessionId: childId, messageId: String(event.message.id), turn: event.turn, sourceKind: source?.kind,
+        initialRelay: ports.isInitialRelay?.(event.agent, event.message.id),
+        ...(source?.kind === 'user' ? { rpcId: source.rpcId } : {}),
+      }
       claims.push(value); claim(value)
     })
     ctx.on('session/event', (session, event) => { if (session.id === childId && event.type === 'turn/end') ended({ childSessionId: childId, turn: event.data.turn, outcome: 'completed' }) })
@@ -96,16 +114,15 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
     await world.durable.claimCurrentDelivery({ ...correlation, now: 1002 })
     // First creation (D16): publish the row active on the current trigger, then commit once bound.
     await world.durable.publishFirstDelivery({ locusId: initial.locusId, sessionId: childId, revision: initial.revision, deliveryId: a.record.deliveryId, executionId: 'execution-A', now: 1002 })
-    const start = await ctx.subagents.startActivation({ provider: 'spawn', label: 'queue-child', childId: SessionId(childId), parent, prompt: [{ type: 'text', text: 'A' }], signal: new AbortController().signal, delivery: 'parent' })
-    await world.durable.bindQueued({ deliveryId: a.record.deliveryId, ...correlation, executionId: 'execution-A', inboxMessageId: start.messageId, queuedAt: 1003 })
+    first.expect(childId, { deliveryId: a.record.deliveryId, executionId: 'execution-A', correlation })
+    const start = await ports.subagent.startActivation({ provider: 'spawn', label: 'queue-child', childId: SessionId(childId), parent, prompt: [{ type: 'text', text: 'A' }], signal: new AbortController().signal, delivery: 'parent', agentPreset: 'locus-child' })
+    expect(first.claimedMessageId(childId)).toBe(start.messageId)
+    await first.whenBound(childId)
+    first.retire(childId)
     await world.durable.commitFirstDelivery({ executionId: 'execution-A', now: 1003 })
     turns.deliveryAvailable!({ childSessionId: childId, messageId: start.messageId })
     await aStarted.promise
-    childDelivery = createLocusChildDelivery({ parentPreset: () => 'locus-base', createAdapter: () => createLocusChildAdapter({
-      parent: { get: id => ctx.agents.get(id), resume: async () => undefined },
-      subagent: ctx.subagents as never, inbox: adaptLocusInboxPort(ctx.subagents)!,
-      proof: { findChild: async () => ({ parentSessionId: parent.id, childSessionId: childId }) },
-    }) })
+    childDelivery = createLocusChildDelivery({ parentPreset: () => 'locus-base', createAdapter: () => createLocusChildAdapter(ports) })
     controller = new LocusChannelController({
       locus: { resolveCurrent: () => active(), ensureForDelivery: async () => active() },
       child: childDelivery, turns, now: () => 1005, inspectResidentPolicy: () => ({ resident: false }),
@@ -132,7 +149,10 @@ it('业务结算后下一条仍为独立轮次: B uses official queue/user and a
     releaseA.resolve()
     await bStarted.promise
     const bClaim = claims.find(value => value.messageId === b.inboxMessageId)!
-    expect(bClaim.sourceKind).toBe('user')
+    expect(queue).toHaveBeenCalledTimes(1)
+    expect((await queue.mock.results[0]!.value).messageId).toBe(bClaim.messageId)
+    expect(queue.mock.calls[0]![0]).toMatchObject({ childSessionId: childId, delivery: 'queue', requestId: expect.any(String) })
+    expect(bClaim).toMatchObject({ sourceKind: 'user', rpcId: queue.mock.calls[0]![0].requestId, initialRelay: false })
     expect(bClaim.turn).toBeGreaterThan(parentClaim.turn)
     expect(turns.currentCapabilityForChild!(childId)).toMatchObject({ deliveryId: b.deliveryId, executionId: b.executionId, source: 'delivery' })
     expect(world.durable.findDeliveryByInboxMessageId(bClaim.messageId)?.deliveryId).toBe(b.deliveryId)
