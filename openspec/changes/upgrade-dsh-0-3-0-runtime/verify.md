@@ -203,6 +203,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 两个 provider 分别运行真实 `prepareCall` 和冷热恢复，开关 shim 共四个 Web Host，均退出 0。与 0.9.12 一样，关闭时单独传较窄权限仍报错，受限模式审批被拒后未执行。构造的孤立历史在关闭组由 Codex 补未知结果，Grok 仍发出未配对调用与孤立结果。启用组经官方 `ctx.llm.stream` / `prepareCall` 仅保留两对合法调用、结果及通知。直调 `adapter.stream` 的负对照与关闭组一致，绕过该 shim。保留 shim 和原部署限制。
 - Chromium 156 实测输入区用量徽标唯一，双账号浮层可点击开关和 Escape 关闭。设置切换默认账号后星标和存储已更新，但 8 秒后徽标仍显示原账号额度，重新打开浮层才更新。切换 Codex 模型后，模型、默认账号、紧凑样式和显隐设置均可跨刷新保留。切到 DeepSeek 徽标隐藏，切回 Codex 恢复。未捕获 slot 或页面异常。
 
+- 在独立合成副本的用量面板选择清除 Codex，确认框显示 “Clear Codex usage history?”、“Stored usage windows of 2 account(s)” 和 “This cannot be undone.”。数量与有历史的两个账号吻合，文案未明说涵盖该 provider 的所有账号。取消时零清除请求，历史和认证文件字节不变。再次确认仅发一笔指定 Codex、不含账号字段的请求，返回 200。两个 Codex 账号的历史均清除，Claude 历史和认证文件逐字节不变。浏览器关闭，Host 正常退出。
+
 ## 离线升级与恢复（4.3）
 
 - 从 `0fa79220` 的工作区清单和依赖锁用 `npm ci --ignore-scripts` 重建旧依赖。两版使用官方 AgentLoop 和进程内合成模型，各进程退出后才复制。旧 0.2.2-rc.1 写入 v4 zstd 事件 12 条，合成配置、清单、会话锁和日志逐文件校验 SHA-256。0.3.0-rc.1 从独立副本读回首轮，`workingDirectory.set` 写入第 13 条不可忽略的 `workspace-root/change`。完成下一轮后另存候选，独立进程读回 28 条和目录投影。旧版仅打开由备份完整恢复的另一目录，续聊后冷读 22 条。日志摘要前缀依次为切换前与恢复前 `a67d132e3f9b`、候选 `1449bfa320c7`、旧版续聊后 `e63d0c79ee01`。
