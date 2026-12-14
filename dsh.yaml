@@ -317,11 +317,12 @@ customizations:
   - id: width-tiers
     type: package
     source: remote
-    spec: dsh-width-tiers@2.0.1
-    version: 2.0.1
+    spec: dsh-width-tiers@2.0.4
+    version: 2.0.4
+    integrity: sha512-dF9AGh0OTF9kFYyG5S/MpZMO4Hwn5hTCale/7asOYFXRUKzYx+k2L4MVTL5MUbv1EY6PqZKWWHnZyL4CEIEGMA==
     enabled: true
-    brief: 对话区宽度五档切换(748px 至全宽)
-    note: '第三方 https://github.com/aaronlei/dsh-width-tiers(MIT)。Web 对话区宽度分档,localStorage 记忆,无网络/Host 能力。2.0.1 起选择器为 shell.overlay 内 React 组件,新增 client 依赖 @deepseek-ai/dsh-client-ui-slots(与 dshVersion 同版本),最低 DSH Web 0.2.x。2.0.0 修复**拦截全部 DSH 快捷键**:隐藏菜单保留 role="menu",而 DSH 把任意 [role=menu] 当打开模态,致双 Esc、设置等快捷键失效;现仅打开时暴露。复核:bundle patch 与 1.0.9 一致,禁并存手写 wiring patch(无 id 的 insert 不去重会出两条 loader 行);验收为启动清单恰好一条且隐藏时快捷键可用。回滚:改回 1.0.9 与其 integrity。 pin 校验 sha512-7zb5IRhNJqjNr37qts83zX86lAFicDok9UB0TMPi4tlf/6aE9AyeBNEcuJsNY48WwPvEkXKXpPLYLb06GVCTug=='
+    brief: 对话区宽度分档与自定义宽度
+    note: '第三方 https://github.com/aaronlei/dsh-width-tiers (MIT)，npm gitHead 36e4b297835005927adb1307fd1fa836f8dff66a。2.0.4 适配不继承的宽度属性，0.3 Web 实测实时切档生效。使用 shell.overlay、布局服务与 localStorage，无新增网络调用、运行时依赖或安装脚本，Host 入口与 bundle patch 同 2.0.1。不要叠加手写 wiring patch，无 id 的 insert 会重复挂载。复核启动清单和选择器各一份，关闭菜单后不残留 role=menu 且 Ctrl+/ 可用。回滚时一并还原旧版清单的 spec、version 与摘要，2.0.1 在 0.3 上实时切档失效。'
   # 自研(local):会话资源面板 — better-sidebar 右侧工作台 tab(当前会话链接分类)
   - id: sidebar-session-resources
     type: package
