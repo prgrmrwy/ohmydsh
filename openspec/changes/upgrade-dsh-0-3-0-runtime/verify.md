@@ -132,6 +132,10 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 补测已提交创建预留后释放失败、插入与来源冲突、已入队未认领的图片拒绝。前者保留恢复债务及原 ID，后两者不允许按预投递失败重试。`DSH_PET_QA_OFFICIAL_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-pet -- vitest run test/qa- test/locus-{lazy-child,child,first-image-fallback,child-preset-runtime,official-queue-turn}.test.ts` 15 文件 200 项通过，含 130 项 QA。官方 fork 与模拟模型经独立 Context 重开 JSONL，冷追问和忙时追加分别在第 2、3 轮认领，第 3 轮取消后冷读为 `aborted`。覆盖重启后新提交的请求，未证明重启前在途反馈可恢复。旧 QA 未接回生产入口，默认问答群仍走 Locus。
 - 全量 Locus 首轮 44 项失败，补齐测试宿主的 `ctx.get`、精确对象和持久头后，Collab 相关 40 项消除。修复首投边界前复跑为 1763 通过、24 跳过、4 失败。剩余 4 项在 `locus-host-wiring.test.ts`，连同 `tsc --noEmit` 的 6 处旧认证接口错误由 3.9 复验，尚未证明受控停机 HTTP 可用。
 
+## 工作树与 Pet 工具隔离（3.8）
+
+- Node 24.22.3，`DSH_TEST_OFFICIAL_RUNTIME="$P/bare" npm exec -w packages/worktree-session -- vitest run test/tool-dispatch.integration.test.ts test/guard.test.ts test/agent-loop-context.test.ts --reporter=verbose` 通过 28/28。新建临时 Git 仓库及工作树，写入并恢复绑定，再用 `rememberBind` 安装策略，通过官方原生 `tools.execute` 调用。内部绝对路径新增和移动成功；越界源、删除、移动目标、软链接和相对路径均拒绝，比较两侧 Git 状态、差异、工作树列表和分支未见变化。实际 cwd 切换后仍拒绝相对补丁及主仓读取。未绑定会话可进入和退出工作树，绑定会话被拒且 cwd 和事件不变。官方只读沙箱拒绝内部更新，原文件内容保持不变且可读。未设置上述变量的工作区图仅执行新增 5 项中的 3 项，跳过实验工作树工具和只读后端两项。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
