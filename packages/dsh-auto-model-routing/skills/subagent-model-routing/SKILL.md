@@ -5,17 +5,17 @@ description: 创建或复用子智能体前使用：通过官方 fresh 创建工
 
 # 子会话模型选择
 
-AUTO 的子任务路由由插件在**官方 fresh 创建工具**创建的精确子会话首次请求前完成：插件判断能力与投入、校验当前目录与官方允许列表，并把路由绑定到该子会话。主 Agent 负责拆解、派发与验收，不自行估档。工具跟随所属主会话的模式：只有主会话为 AUTO 时才判断，并把脱敏后的任务文本发送给设置中所选的决策服务；MANUAL 时不判断、不外发。
+通过**官方 fresh 创建工具**新建子会话时，AUTO 在首次请求前判断能力与投入、校验当前目录与官方允许列表，并绑定路由。如果插件在这次 `subagent` 调用内为同一父会话新建另一个子会话，AUTO 无法区分两者，可能一并绑定。主 Agent 负责拆解、派发与验收，不自行估档。工具跟随所属主会话的模式：只有主会话为 AUTO 时才判断，并把脱敏后的任务文本发送给设置中所选的决策服务；MANUAL 时不判断、不外发。
 
 ## 创建
 
-1. **使用官方 fresh 创建工具**（`subagent` 或 fresh `spawn_teammate`），给出清楚的目标与范围。目标或范围不足时，插件会返回 needs-context，请补充描述后重新创建。
+1. **使用官方 fresh 创建工具 `subagent`**，Team 成员也通过同一工具创建。给出清楚的目标与范围。目标或范围不足时，插件会返回 needs-context，请补充描述后重新创建。
 2. **显式指定的值照实传递**：用户或 lead 指定了模型或 effort 时，原样传给官方工具。只指定一个维度时，插件只判断另一个；两者都指定时不调用 Jev，只做校验。
 3. **`route_subagent` 只是可选预览**：派发不需要先预览，路由只在创建时判断一次。它返回的 `status: recommended` 不等于已应用；不要把推荐结果当成显式参数传给官方工具，让插件在创建时自行选配。
 4. **主会话为 MANUAL**：`route_subagent` 返回 `routed: false`。此时按官方默认委派，只传用户或 lead 指定的值，不传其它 provider/model/reasoning_effort，也不猜档位。
 5. **标注**：在 `description` 末尾以 `[model·effort]` 标注实际使用的配置，例如 `检查鉴权边界 [<model>·<effort>]`；不确定时先查第 7 条的应用证据。
 6. **fork 与父会话保持一致**：AUTO 不路由 fork，按 DSH 原生行为继承父会话配置。需要按任务选配时改用 fresh。
-7. **应用证据**：通过 `childRouting` 状态接口查看对应子会话的 recommended / applied / unsupported / needs-context / failed。applied 来自实际请求头，而不是工具推荐；未绑定的创建路径不算已路由。
+7. **应用证据**：通过 `childRouting` 状态接口查看对应子会话的 recommended / applied / unsupported / needs-context / failed。`applied` 表示实际请求配置与绑定路由匹配。历史 teammate 路由记录仍可读取。
 
 ## 失败
 

@@ -22,11 +22,10 @@
 | 场景 | AUTO 的作用 | 当前边界 |
 |---|---|---|
 | 主 Agent 用户回合 | 每个新用户回合判断 effort，主模型不换 | 不逐工具步骤重判；模型必须支持相应 effort |
-| 官方 fresh `subagent` | 首次请求前选择并绑定子 model + effort | Claude/GPT 普通子调用已在真实模型上验证；受目录和允许列表约束 |
-| 官方 fresh `spawn_teammate` | 按同一策略绑定新 teammate 的 model + effort | 已有 mock 宿主覆盖，尚未完成真实模型 teammate 验收 |
-| 已绑定子实例恢复或继续执行 | 重用初始路线，不重新分配 | 依赖插件保持启用及路由记录完整 |
-| 显式指定 model / effort | 保留已指定维度，仅判断未指定维度 | 两者都指定则只校验，不调用 Jev |
-| fork、第三方或未绑定创建路径 | 不承诺自动选配 | 未绑定子实例（含 fork）原样放行；预览工具对 fork 返回不支持，AUTO 不会静默替换成别的路由 |
+| 官方 fresh `subagent`，包括 Team 成员 | 首次请求前选择并绑定子 model + effort | 受目录和允许列表约束 |
+| 已绑定子实例恢复或继续执行 | 重用初始路线，不重新判断 | 要求插件保持启用、路由记录完整，并在请求时通过许可校验 |
+| 显式指定 model / effort | 保留已指定维度，仅判断未指定维度 | 两者都指定时只校验，无需调用 Jev |
+| fork 及其他未绑定的创建路径 | 使用宿主选择，AUTO 不参与路由 | 官方 fork 继承父会话配置。预览工具对 fork 返回不支持 |
 
 这里是官方接入路径的覆盖说明，不代表所有 DSH 入口、CLI/TUI 界面或第三方插件都已验收。Web UI 是当前验证入口；MANUAL 不做新判断。`route_subagent` 仅预览，不是必须先调用的派发步骤。
 
@@ -36,9 +35,9 @@
 
 **未来方向：** 增加基于本机反馈与执行结果的学习、评估和策略调整，让 AUTO 更贴合你的任务。**尚未实现自动学习或反馈驱动调参**，目前记录用于后续评估，不承诺已证明的质量提升或成本节省。
 
-**安装**：本版本线要求 DSH `>=0.2.2-rc.1 <0.3.0`（已验证 `0.2.2-rc.1`）、Web UI，Node.js `>=22.19`。
+**安装要求**为 DSH `>=0.3.0-rc.1 <0.4.0-0`、Web UI 和 Node.js `^24.22.3 || >=26.13.1`，适用于 AUTO 0.8.0。
 
-**版本线**：DSH 0.2.0–0.2.1 继续使用已发布的 0.7.0（或 0.6.x），请精确 pin `0.7.0`；DSH 0.2.2 起使用 0.7.1 及以后版本。0.2.1 的 Host 会按 `engines.dsh` 直接拒绝加载 0.7.1，不会装上但不工作。兼容下界抬到 `0.2.2-rc.1`，是因为 AUTO 现在依赖 `agent.model.select` 和 0.2.2 的“每步固定选择”，0.2.0/0.2.1 都没有，详见 [Changelog](CHANGELOG.md)。
+DSH 0.2.2 请固定使用 AUTO `0.7.1`，DSH 0.2.0–0.2.1 请固定使用 AUTO `0.7.0`。详见 [Changelog](CHANGELOG.md)。
 
 ```sh
 dsh plugin --profile web add dsh-auto-model-routing
@@ -59,12 +58,12 @@ dsh plugin --profile web add prgrmrwy/dsh-auto-model-routing
 
 ### 主模型不换，子任务独立选配
 
-- **主会话**：`lower / baseline / higher` 相对于具体模型已验证的推荐起点，在受支持序列降低一档、保持或提高一档。缺省上限 `xhigh`，自动不选 `max`；主 provider/model 不变；在每一步的 `agent/pre-step`（DSH 0.2.2 已固定本步选择、尚未生成请求）先通过官方 `selectModel` 同步选定 effort（同时保存全局默认值），再写入本步固定的选择，所以回合的第一个请求就已带上它。同步失败或运行体传来冻结的选择时记录告警，本步保留官方原有 effort（冻结时从下一步起生效）；这依赖运行体的实现细节，由 `test/runtime-selection.e2e.test.ts` 锁定；MANUAL 请求原样通过，已绑定子会话不写主选择。
+- **主会话**：`lower / baseline / higher` 相对于具体模型已验证的推荐起点，在受支持序列降低一档、保持或提高一档。缺省上限 `xhigh`，自动不选 `max`；主 provider/model 不变；在每一步的 `agent/pre-step`（此时 DSH 0.3 已固定本步选择，随后才生成请求）先通过官方 `selectModel` 同步选定 effort（同时保存全局默认值），再写入本步固定的选择，所以回合的第一个请求就已带上它。同步失败或运行体传来冻结的选择时记录告警，本步保留官方原有 effort（冻结时从下一步起生效）；这依赖运行体的实现细节，由 `test/runtime-selection.e2e.test.ts` 锁定；MANUAL 请求原样通过，已绑定子会话不写主选择。
 - **只管理已注册家族**：主模型的家族有注册策略时 AUTO 才接管；内置 `claude-` 与 `gpt-` 两个家族，id 在去掉 transport 前缀后匹配。切换到其他主模型（DeepSeek、GLM、Grok、Gemini、Kimi、Qwen 等）会自动落为 MANUAL 并锁定芯片：芯片显示描边 info 图标，悬停整个按钮说明支持范围并提供仓库的 issue/PR 链接。切回受支持模型后芯片恢复可点击且保持 MANUAL，不会自动重新启用 AUTO。新增家族属于数据变更而非引擎变更，见[自定义模型家族](#自定义模型家族)。
 - **fresh 子任务**：能力需求为 `bounded / analytical / frontier`，推理投入独立判断。Claude 能力槽为 Haiku / Sonnet / Opus 5.5；GPT 为 Luna / Sol / Sol。实际路由必须同时满足当前目录、支持的 effort 和官方子智能体允许列表。路由保留父会话精确 provider 与完整 model ID（含 transport 前缀），不回退到其它 provider。
 - **尊重显式选择**：只指定模型或投入时，仅判断另一维；两者都指定则不请求 Jev，只校验路由。缺少任务目标或范围时停止委派，不猜。
-- **官方创建绑定路由**：fresh `subagent` 和 fresh `spawn_teammate` 在创建子任务时绑定精确身份：判断在子会话的 `agent/created` 中完成（首条消息投递之前等待，可随创建一起取消），路线写入子会话自己的选择，不写全局默认；`agent/request` 在每次请求（含重试）只核验。`route_subagent` 只是可选预览，不代表已应用，也不能把推荐复制成用户约束；根会话为 MANUAL 时它直接返回 `routed: false`，不判断、不写状态。fork 和未绑定创建路径暂不支持，不静默替换。
-- **恢复保持初始路线**：根会话改为 MANUAL 后停止新判断，已有绑定子实例维持原路线（0.2.1 记录、首个请求前中断的子会话，恢复时补写其路线，不重新判断）。`applied` 只证明实际请求配置匹配，**不代表任务成功**。Claude/GPT 普通子调用已在真实模型上验证；fresh teammate 路由及冷恢复有 mock 宿主覆盖，不等于真实模型 teammate 已验收。
+- **官方创建绑定路由**。DSH 0.3 的普通委派和 Team 成员创建都使用 fresh `subagent`。AUTO 在 `agent/created` 时绑定子会话，判断在首条消息投递前完成，可随创建一起取消。如果插件在这次 `subagent` 调用内为同一父会话新建另一个子会话，AUTO 无法区分两者，可能一并绑定。路线写入子会话自己的选择。`agent/request` 在每次请求时校验路由，包括重试。`route_subagent` 可用来预览，创建子会话时只传用户或 lead 指定的路由参数。根会话为 MANUAL 时，预览直接返回 `routed: false`，不判断、不写状态。fork 及其他未绑定的创建路径使用宿主选择。
+- **恢复保持初始路线**。根会话改为 MANUAL 后停止新判断。已绑定子实例维持原路线，包括在 DSH 0.2.1 上首个请求前中断的子会话。历史 `teammate` 路由记录仍可读取。`applied` 表示实际请求配置与绑定路由匹配。较早的真实模型测试覆盖了 Claude/GPT 普通子调用。DSH 0.3 集成测试使用模拟模型服务验证 fresh 子路由和冷恢复。
 
 ### 选择决策服务
 
@@ -139,7 +138,7 @@ export const deepseek = {
 ## 架构
 <!-- section: architecture -->
 
-顶部的架构图为 AUTO 路径。主判断失败停用 AUTO，子失败停止派发；保留显式 model/effort。MANUAL 不做新判断，fork 暂不支持。反馈不会自动改变路由。
+顶部的架构图为 AUTO 路径。主判断失败停用 AUTO，子失败停止派发；保留显式 model/effort。MANUAL 不做新判断。fork 使用 DSH 原生路由。反馈不会自动改变路由。
 
 入口：[index.ts](src/index.ts)。执行接入：[policy-host.ts](src/policy-host.ts)。实际判据：[rubric.json](src/presets/reasoning-depth/rubric.json)。家族策略（支持的模型、effort 起点、能力槽）：[strategies](src/strategies/index.ts)；路由计算：[routing.ts](src/routing.ts)。界面：[client](src/client/index.ts)。覆盖边界（历史记录）：[开发验证](docs/policy-v2-development.md)、[宿主能力核验](docs/host-capability-report.md)。
 

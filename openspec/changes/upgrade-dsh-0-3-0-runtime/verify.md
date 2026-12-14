@@ -103,6 +103,18 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 按用户要求先做单包验证。Node 24.22.3、DSH 0.3.0-rc.1、模拟网关，`npm -w packages/dsh-magpie-connector run typecheck`、`build`、`test` 均通过，93 个文件 670/670。未更改上游或发布。
 - 启动器通过后，以两个全新 HOME 各启动一次官方 base、web-app 与唯一的本地 Connector 0.8.0。独立随机回环端口，使用 Node TCP 与浏览器应用层出站限制、合成凭据和本地模拟网关，关闭模型自动命名。两轮设置接口匿名 401、认证 200。客户端和设置入口各一份，官方选择器显示 Codex、Claude、Routing 三组。隐藏同组一个模型并刷新后仍不可见，其他组保留。可选 low/high，默认 high。每轮只收到一次流式 Chat Completions 请求，模型和 high 与选择器一致，HTTP 200，页面显示预期回复，进程退出码 0。首次探针要求整条用户消息与标记全等，误拒带上下文的请求。改为检查用户内容中唯一合成标记后两次通过，未改产品。这里验证的是本地模拟网关，不涉及真实账户与计费。
 
+## AUTO 路由与组合（3.5）
+
+- Node 24.22.3、DSH 0.3.0-rc.1、AUTO 0.8.0。工作区 `typecheck`、`build` 通过，构建仍有 tsdown 的 external、CommonJS 提示。补齐冷父打开与读取失败后，`npm -w packages/dsh-auto-model-routing test` 37 个文件 343/343 通过。新建 Team 成员和普通 fresh 子会话都经 `subagent`，不再绑定旧工具名。历史记录仍可读。`subagent_fork` 不开新绑定。0.3 的空 seed 与普通创建等价，测试改用真实恢复和显式分叉切点。
+- 实测主会话首步需同步官方选择和本步选择。子路由按 `allowedRoutes()` 读取实时许可，目录加载期间撤权生效。已有记录在每次请求及重试前核对目录、实时授权、上限及历史父快照。冷态直接父许可允许时原路由到达适配器，拒绝、无法打开、无法读取时无新增模型请求，原记录及绑定标记不变。
+- 官方 base、web-app 加载 Magpie 0.8.0、AUTO 0.8.0，每个客户端一个入口。全新独立 HOME，随机回环端口，合成模型网关与本地模拟判断服务。设置页保存并刷新后保留 2500 ms，连接测试成功。MANUAL 首轮 high 无判断，切 AUTO 后同一 `codex/gpt-6.1-sol` 在首步按 lower 发送 low，面板显示 applied。切回 MANUAL 后继续使用 low，不再触发判断。三轮回复均可见，Host 正常退出。验证限于本地服务。
+
+## Collab 单包与官方组合（3.6）
+
+- Node 24.22.3、DSH 0.3.0-rc.1。`DSH_COLLAB_DEPENDENCY_ROOT` 指向隔离的官方 CLI 安装目录。在 `packages/dsh-collab` 运行 `npm run typecheck`、`npm run build`、`npm test`（191 项单测、2 项制品测试）、`npm run test:components`（组件 6 项、控制器 20 项）及 `node test/official-composition.mjs` 均通过。首次把临时根放进 ESM 工作树时，无扩展名的模拟安装器被当作 ESM。独立系统临时目录复验通过，测试为该临时根显式设置了 CommonJS。
+- 真实控制器验证普通分叉使用自己的 ID、绑定正确的托管子可以调用。side 冷邀请与实时调用均被拒，拒绝路径核对模型调用增量和台账字节。最终守卫重验对象、父与根，缺少绑定父的旧地址声明不再能授权。当前 Pet adapter 不走托管调用者路径。Linux shell 报告 `partial`，实际只读写入被拒，文件不变，未据此推断全部沙箱能力。
+- 官方 CLI 在独立配置加载本地 Collab 与所需服务，正常 SIGTERM 后重启复验，服务 ID、收据与台账保持，锁已释放。0.2.0-rc.2 外部 Host 的预算超时和 SIGKILL 证据仅作历史参考，本轮未重测这两种异常退出。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

@@ -1,6 +1,6 @@
 /** Real AgentLoop Host harness for the plugin (test-only; shared by host and settings tests). */
 import { expect } from 'vitest'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
@@ -24,7 +24,7 @@ export const SECRET = 'sk-or-test-SECRET'
 export let cleanup: (() => Promise<void>) | undefined
 export async function closeHarness() { await cleanup?.(); cleanup = undefined }
 
-export async function harness(reply: Reply, options: { reject?: () => boolean; selectFails?: boolean; answer?: () => string; defaultAuto?: boolean; storedKey?: string; seed?: []; config?: Record<string, unknown>; model?: string; toolCalls?: () => number; streamGate?: () => Promise<void> | undefined; failRequest?: (callIndex: number) => boolean } = {}) {
+export async function harness(reply: Reply, options: { reject?: () => boolean; selectFails?: boolean; answer?: () => string; defaultAuto?: boolean; storedKey?: string; session?: 'empty-fork' | 'restore'; config?: Record<string, unknown>; model?: string; toolCalls?: () => number; streamGate?: () => Promise<void> | undefined; failRequest?: (callIndex: number) => boolean } = {}) {
  const selections: unknown[] = []
  const home = mkdtempSync(join(tmpdir(), 'router-host-'))
  mkdirSync(join(home, 'plugins/dsh-auto-model-routing'), { recursive: true }); writeFileSync(join(home, 'plugins/dsh-auto-model-routing/config.json'), JSON.stringify(options.config ?? (options.defaultAuto ? { defaultMode: 'AUTO' } : {})))
@@ -73,13 +73,13 @@ export async function harness(reply: Reply, options: { reject?: () => boolean; s
  const forks: { dispose(): unknown }[] = []
  for (const p of [SessionStore, SessionData, Projections, Agents, Prompt, Tools, Llm]) forks.push(await ctx.plugin(p))
  forks.push(await ctx.plugin(NativeToolRegistry))
- forks.push(await ctx.plugin(Loop, { agents: null }))
+ forks.push(await ctx.plugin(Loop))
  ctx.llm.registerAdapter(['test','claude','codex'], new Adapter())
  ctx.tools.register(defineTool({ name: 'noop', description: 'Test tool used to make a turn issue several requests', parameters: {}, output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [{ type: 'text', text: 'ok' }] }, execute: async () => ({}) }))
- ctx.provide('subagentModelSelection' as never, { current: () => ({ enabled: true, allowedModels: [
+ ctx.provide('subagentModelSelection' as never, { allowedRoutes: () => [
   { provider: 'claude', model: 'claude-haiku-5-5' }, { provider: 'claude', model: 'claude-sonnet-5-5' }, { provider: 'claude', model: 'claude-opus-5-5' },
   { provider: 'codex', model: 'gpt-6-luna' }, { provider: 'codex', model: 'gpt-6.1-sol' },
- ] }) } as never)
+ ] } as never)
  ctx.provide('connection', { fetch: { register(route: { path: string; fetch: (r: Request) => Promise<Response> }) { routes.set(route.path, route); return async () => { routes.delete(route.path) } } } } as never)
  ctx.provide('sessionController', {
   resolveAgent: async (id: string) => { const found = agent?.id === id ? agent : ctx.agents.get(SessionId(id)); return found ? { agent: found } : { error: new Error('unknown') } },
@@ -95,14 +95,17 @@ export async function harness(reply: Reply, options: { reject?: () => boolean; s
  let routing = await ctx.plugin(plugin, { home, jevBase: jev.base, jevTimeoutMs: 300 })
  await expect.poll(() => routes.size).toBe(9)
  const initial = { provider: 'test', model: options.model ?? 'claude-opus-5-5', reasoningEffort: ReasoningEffortId('medium') }
- const handle = await ctx.agents.create({
-  ...(options.seed ? { seed: options.seed } : {}),
-  sessionId: SessionId(`host-${Math.random()}`), agentOptions: initial,
-  setup(c) {
+ const sessionId = SessionId(`host-${Math.random()}`)
+ const createOptions = {
+  agentOptions: initial,
+  setup(c: Context) {
    installModelSelection(c)
    if (options.reject) c.on('agent/pre-step', async (_p, next) => options.reject!() ? { kind: 'reject' } : next())
   },
- })
+ }
+ const handle = options.session === 'restore'
+  ? await ctx.agents.createFromData(await ctx.sessionData.create(sessionId), { ...createOptions, mode: 'restore' })
+  : await ctx.agents.create({ ...createOptions, sessionId, ...(options.session === 'empty-fork' ? { meta: { isSeeded: true }, inheritedEventCount: SessionLogOffset(0), seed: [] } : {}) })
  agent = handle.agent
  /** The official selection of a session: 0.2.2 keeps it on the agent's own model (test shim for the former `ModelSelectionRef`). */
  const selectionOf = (target: typeof handle.agent) => ({ get current() { return target.model.current() }, set current(next) { if (next) target.model.select(next) } })

@@ -4,5 +4,4 @@ import type * as Primitives from '@deepseek-ai/dsh-client-ui-primitives'
 export type SettingsUi = Pick<typeof Primitives,
   'Menu' | 'SettingsForm' | 'SettingsSecretField' | 'SegmentedTabs' | 'SegmentedControl' | 'Switch' | 'Tag' | 'Tooltip' |
   'IconInfoOutlineRegular' | 'IconChevronDownOutlineRegular' | 'IconChevronLeftOutlineRegular' |
-  'IconChevronRightOutlineRegular' | 'IconCheckOutlineRegular' | 'MenuSurface' | 'MenuGroup' |
-  'useAnchoredPosition' | 'focusWithoutRing'>
+  'IconChevronRightOutlineRegular' | 'IconCheckOutlineRegular' | 'MenuSurface' | 'MenuGroup' | 'focusWithoutRing'>

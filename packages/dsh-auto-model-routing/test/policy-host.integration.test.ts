@@ -353,7 +353,7 @@ async function legacyChild(h: Awaited<ReturnType<typeof harness>>, id: string, r
  const dir = join(h.home, 'state/auto-model-routing/policy-v2'); mkdirSync(dir, { recursive: true })
  if (record) writeFileSync(childFile(h.home, id), JSON.stringify(record))
  if (marker !== undefined) writeFileSync(`${childFile(h.home, id)}.bound`, marker)
- const child = await h.ctx.agents.create({ sessionId: SessionId(id), parentAgent: h.parent, meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } })
+ const child = await h.ctx.agents.create({ sessionId: SessionId(id), meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } })
  h.handles.push(child)
  // 0.2.2: a recorded route is restored on resume (`agent/created`, source resume); the test child stands in for a resumed one.
  await h.ctx.serial('agent/created', { agent: child.agent, source: 'resume' })
@@ -450,7 +450,7 @@ it('spec Scenario "插件直接创建的子会话原样放行"', async () => {
  const h = await harness()
  const judged = h.jev.bodies.length
  // Pet locus style: created by Host code, outside any official tool window.
- const child = await h.ctx.agents.create({ sessionId: SessionId('plugin-child'), parentAgent: h.parent, meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } }); h.handles.push(child)
+ const child = await h.ctx.agents.create({ sessionId: SessionId('plugin-child'), meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } }); h.handles.push(child)
  await h.run(child.agent, 'Locus first turn')
  expect(h.calls.filter(c => c.sessionId === child.agent.id)).toHaveLength(1)
  expect(h.calls.at(-1)).toMatchObject({ provider: 'claude', model: 'claude-opus-5-5' })
@@ -478,25 +478,20 @@ it('spec Scenario "子会话状态返回不适用" and scopeNote', async () => {
 })
 
 type H = Awaited<ReturnType<typeof harness>>
-/** A second official creation path (fresh spawn_teammate) whose child anchors to the executing agent. */
-function spawner(h: H) {
- let k = 0
- const ctrl: { before?: () => unknown; options?: { provider: string; model: string } } = {}
- h.ctx.tools.register(defineTool({ name: 'spawn_teammate', description: 'Test fresh teammate boundary', parameters: { provider: { type: 'string' }, prompt: { type: 'string' } }, output: { schema: { type: 'object', additionalProperties: false, properties: { childId: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: value.childId ?? '' }] }, execute: async (args, exec) => {
-  await ctrl.before?.()
-  const from = exec.agent!
-  const child = await h.ctx.agents.create({ sessionId: SessionId(`mate-${++k}`), parentAgent: from, meta: { origin: 'subagent', parentSession: from.id }, agentOptions: ctrl.options ?? { provider: from.options.provider!, model: from.options.model! } }); h.handles.push(child)
-  await h.run(child.agent, args.prompt ?? 'Apply the exact supplied mechanical transformation')
-  return { childId: child.agent.id }
- } }))
- const spawn = (from: H['parent'] = h.parent, args: Record<string, string> = {}) => callTool(h.ctx, from, 'spawn_teammate', args)
- return { ctrl, spawn }
-}
 const pluginChild = async (h: H, id: string) => {
- const child = await h.ctx.agents.create({ sessionId: SessionId(id), parentAgent: h.parent, meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } }); h.handles.push(child)
+ const child = await h.ctx.agents.create({ sessionId: SessionId(id), meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } }); h.handles.push(child)
  await h.run(child.agent, 'Plugin-owned work')
  return child.agent
 }
+it('the retired spawn_teammate name does not open an AUTO binding window', async () => {
+ const h = await harness()
+ h.ctx.tools.register(defineTool({ name: 'spawn_teammate', description: 'Unmanaged child', parameters: {}, output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [] }, execute: async () => { await pluginChild(h, 'unmanaged'); return {} } }))
+ expect((await callTool(h.ctx, h.parent, 'spawn_teammate')).isError).not.toBe(true)
+ const child = h.handles.at(-1)!.agent
+ expect(h.store.wasBound(child.id)).toBe(false)
+ expect(h.calls.filter(c => c.sessionId === child.id)).toEqual([expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5' })])
+ expect(h.jev.bodies).toHaveLength(0)
+})
 const SCOPE_NOTE = '按官方工具 ALS 上下文、同父与 startup 绑定；不能区分同窗口插件旁支，旁支可能一并受管。'
 it('spec Scenario "官方工具创建的子会话受管"', async () => {
  const h = await harness()
@@ -507,32 +502,32 @@ it('spec Scenario "官方工具创建的子会话受管"', async () => {
  expect(h.calls.filter(c => c.sessionId === child.id).at(-1)).toMatchObject({ provider: 'claude', model: 'claude-haiku-5-5', reasoningEffort: 'medium' })
 })
 it('spec Scenario "孙会话以直接父会话为锚"', async () => {
- const h = await harness(); const { spawn } = spawner(h)
+ const h = await harness()
  await h.invoke()
  const child = h.handles[1]!.agent
- expect((await spawn(child)).isError).not.toBe(true)
+ expect((await h.invoke({}, undefined, child)).isError).not.toBe(true)
  const grandchild = h.handles.at(-1)!.agent
  expect(h.store.get(grandchild.id)).toMatchObject({ parentId: child.id, rootId: h.parent.id, route: { provider: 'claude' } })
 })
 it('spec Scenario "创建期间根会话离开 AUTO 则不受管"', async () => {
- const h = await harness(); const { ctrl, spawn } = spawner(h)
- ctrl.before = () => h.modes.set(h.parent.id, { mode: 'MANUAL' })
- expect((await spawn()).isError).not.toBe(true)
+ const h = await harness()
+ h.beforeChildCreate(() => h.modes.set(h.parent.id, { mode: 'MANUAL' }))
+ expect((await h.invoke()).isError).not.toBe(true)
  const child = h.handles.at(-1)!.agent
  expect(h.store.get(child.id)).toBeUndefined(); expect(h.store.wasBound(child.id)).toBe(false)
  expect(h.calls.filter(c => c.sessionId === child.id).at(-1)).toMatchObject({ provider: 'claude', model: 'claude-opus-5-5' })
  expect(h.jev.bodies).toHaveLength(0)
 })
 it('spec Scenario "恢复通知不重写已有绑定"', async () => {
- const h = await harness(); const { ctrl, spawn } = spawner(h)
+ const h = await harness()
  await h.invoke()
  const child = h.handles[1]!.agent
  const bytes = readFileSync(childFile(h.home, child.id), 'utf8')
  const seen: string[] = []
  h.ctx.on('agent/created', ({ source }) => { seen.push(source); return undefined })
  // A resume notification for an existing child arrives inside another official tool window.
- ctrl.before = () => (h.ctx.emit as unknown as (name: string, payload: unknown) => void)('agent/created', { agent: child, source: 'resume' })
- await spawn()
+ h.beforeChildCreate(() => h.ctx.serial('agent/created', { agent: child, source: 'resume' }))
+ await h.invoke()
  expect(seen).toContain('resume')
  expect(readFileSync(childFile(h.home, child.id), 'utf8')).toBe(bytes)
  await h.run(child, 'Next message')
@@ -549,24 +544,23 @@ it('spec Scenario "工具窗口外创建的插件子会话不被接管"', async 
 })
 it('spec Scenario "同窗口同父插件旁支一并受管且如实说明"', async () => {
  // Fixture limit: the offline harness has no subagents service, so the sibling uses agents.create inside the window.
- const h = await harness(); const { ctrl, spawn } = spawner(h)
+ const h = await harness()
  let sibling: H['parent'] | undefined
- ctrl.before = async () => { sibling = await pluginChild(h, 'window-sibling') }
- await spawn()
+ h.beforeChildCreate(async () => { sibling = await pluginChild(h, 'window-sibling') })
+ await h.invoke()
  expect(h.store.wasBound(sibling!.id)).toBe(true)
  expect(h.store.get(sibling!.id)?.status).toBe('applied')
  expect((await h.callEndpoint('childRouting', { sessionId: sibling!.id })).scopeNote).toBe(SCOPE_NOTE)
 })
 it('spec Scenario "provider 与父配置在绑定边界同步采样"', async () => {
- const h = await harness(); const { ctrl, spawn } = spawner(h)
+ const h = await harness()
  h.pickMain('claude', 'claude-sonnet-5-5')
  await h.run(h.parent, 'Switch the main model before delegating')
  await h.invoke()
  const inherited = h.store.get(h.handles.at(-1)!.agent.id)!
  expect(inherited.parentSelection).toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-5' })
  expect(inherited.explicit.provider).toBe('claude')
- ctrl.options = { provider: 'claude', model: 'claude-opus-5-5' }
- await spawn(h.parent, { provider: 'X' })
+ await h.invoke({ provider: 'X' })
  const explicit = h.store.get(h.handles.at(-1)!.agent.id)!
  expect(explicit.parentSelection).toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-5' })
  expect(explicit.explicit.provider).toBe('X')
@@ -653,9 +647,9 @@ it('spec Scenario "未路由告警可见且只提示一次"', async () => {
  expect(h.warnings.mock.calls.filter(([m]) => String(m).includes(child.id))).toHaveLength(1)
 })
 it('spec Scenario "告警不泄漏任务文本且开关关闭不弹出"', async () => {
- const h = await harness(); const { spawn } = spawner(h)
+ const h = await harness()
  h.configure({ decisionToast: false }); h.jev.set(json(402, {}))
- await spawn(h.parent, { prompt: 'SECRET_TASK_TEXT do the private thing' })
+ await h.invoke({ prompt: 'SECRET_TASK_TEXT do the private thing' })
  const state = await h.callEndpoint('state', { sessionId: h.parent.id })
  expect(state.childNotice?.reason).toBe('jev-insufficient-credits')
  expect(state.decisionToast).toBeUndefined()
@@ -700,14 +694,13 @@ it('spec Scenario "子任务判断失败不停用根会话"', async () => {
 })
 it('spec Scenario "未登记 provider 的 GPT 主会话可以派子任务"', async () => {
  const h = await harness(false, false, 'codex', false, { provider: 'traex', model: 'GPT-5.6-Sol', efforts: ['low','medium','high','xhigh'], defaultEffort: 'medium' })
- const { spawn } = spawner(h)
- expect((await spawn()).isError).not.toBe(true)
+ expect((await h.invoke()).isError).not.toBe(true)
  const child = h.handles.at(-1)!.agent
  expect(h.store.get(child.id)).toMatchObject({ explicit: { provider: 'traex' }, family: 'codex' })
  expect(h.calls.filter(c => c.sessionId === child.id).at(-1)).toMatchObject({ provider: 'traex', model: 'GPT-5.6-Sol' })
 })
 
-// ---- DSH 0.2.2 child routing on the real chain: official `subagent` tool + SubagentManager + AgentLoop + jsonl persistence.
+// ---- DSH 0.3 child routing on the real chain: official `subagent` tool + SubagentManager + AgentLoop + jsonl persistence.
 // Only the model adapter, the Jev server and the official session-controller port are fakes.
 const realHarness = (adapter?: Parameters<typeof harness>[6] extends infer E ? (E extends { adapter?: infer A } ? A : never) : never) =>
  harness(false, false, 'claude', false, {}, undefined, { real: true, ...(adapter ? { adapter } : {}) })
@@ -750,6 +743,36 @@ it('spec Scenario "子路由在 step 1 生效且不写默认"', async () => {
  expect(turnEnd(child)).toEqual({ kind: 'completed' })
  expect(h.jev.bodies).toHaveLength(1)
 })
+it('0.3 uses the official live allowlist, including when the only allowed route is the parent model', async () => {
+ const parentRoute = { provider: 'claude', model: 'claude-opus-5-5' }
+ const h = await harness(false, false, 'claude', false, {}, undefined, { real: true, allowedModels: [parentRoute] })
+ h.parent.session.append('subagent/model-selection-policy', { allowedModels: [parentRoute] })
+ h.jev.set(json(200, { answers: { capability: { choice: 'bounded' }, depth: { choice: 'higher' } } }))
+ expect((await h.invoke()).isError).not.toBe(true)
+ await h.settle()
+ const child = h.liveChild()!
+ const route = { ...parentRoute, reasoningEffort: 'high' }
+ expect(h.calls.filter(c => c.sessionId === child.id)).toEqual([expect.objectContaining(route)])
+ expect(h.store.get(child.id)).toMatchObject({ status: 'applied', route })
+})
+it.each(['missing', 'throws', 'malformed', 'disabled'] as const)('first route falls back and notifies when live permission is %s', async kind => {
+ const h = await realHarness()
+ const service = h.ctx.subagentModelSelection
+ if (kind === 'missing') Object.defineProperty(service, 'allowedRoutes', { value: undefined })
+ else vi.spyOn(service, 'allowedRoutes').mockImplementation(() => {
+  if (kind === 'throws') throw new Error('settings offline')
+  if (kind === 'malformed') return [{ provider: 'claude', model: 'claude-haiku-5-5' }, null] as never
+  return undefined
+ })
+ expect((await h.invoke()).isError).not.toBe(true)
+ await h.settle()
+ const child = h.liveChild()!
+ expect(h.jev.bodies).toHaveLength(1)
+ expect(h.calls.filter(c => c.sessionId === child.id)).toEqual([expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'medium' })])
+ expect(h.store.get(child.id)).toMatchObject({ status: 'unsupported', reason: 'no-usable-route' })
+ expect(h.store.get(child.id)?.route).toBeUndefined()
+ expect(await h.callEndpoint('state', { sessionId: h.parent.id })).toMatchObject({ childNotice: { childId: child.id, reason: 'no-usable-route' } })
+})
 it('spec Scenario "官方参数校验失败的创建不请求 Jev"', async () => {
  const h = await realHarness()
  const created: string[] = []
@@ -791,18 +814,21 @@ it('spec Scenario "created 等待 Jev 期间取消创建"', async () => {
   expect(unhandled).toEqual([])
  } finally { process.off('unhandledRejection', onUnhandled) }
 })
-/** A managed-looking child interrupted before its first request (no request/header, no model/selection), released so the next delivery cold-resumes it. */
+/** A managed-looking child interrupted before its first request (no request/header), released so the next delivery cold-resumes it. */
 async function interruptedChild(h: RealHarness) {
  const gate = { block: true }
  h.ctx.on('agent/pre-step', async (payload, next) => { const d = await next(); return gate.block && payload.agent.session.header.origin === 'subagent' ? { kind: 'reject' as const } : d }, { prepend: true })
  h.modes.set(h.parent.id, { mode: 'MANUAL' }) // created unmanaged; the record 0.2.1 would have left is written by the caller
- expect((await h.invoke()).isError).not.toBe(true)
+ const activation = await h.ctx.subagents.startActivation({
+  parent: h.parent, provider: 'spawn', label: 'Interrupted child', prompt: [{ type: 'text', text: 'first task' }],
+  signal: new AbortController().signal, delivery: 'caller',
+ })
  await h.settle()
- const childId = h.liveChild()!.id
- expect(h.liveChild()!.session.snapshotEvents().some(e => e.type === 'model/selection' || e.type === 'request/header')).toBe(false)
+ const childId = activation.childId
+ expect(h.liveChild()!.session.requestHeader()).toBeUndefined()
  expect(h.liveChild()!.model.current()).toMatchObject({ provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'medium' }) // the parent snapshot
  h.modes.set(h.parent.id, { mode: 'AUTO' })
- await h.ctx.subagents.drainChildren(h.parent, [SessionId(childId)])
+ await activation.dispose()
  expect(h.ctx.agents.get(SessionId(childId))).toBeUndefined()
  const resumeSelects: unknown[] = []
  h.ctx.on('agent/created', ({ agent, source }) => {
@@ -849,7 +875,71 @@ it.each(['missing', 'corrupt', 'parent', 'failed'] as const)('resume keeps faili
  expect(end?.kind).toBe('error')
  expect(end?.error?.message).toContain({ missing: '决策记录缺失', corrupt: '子任务决策无法恢复', parent: '决策身份不匹配', failed: '实际应用失败' }[kind])
 })
-it.each([['cap lowered', (h: RealHarness) => h.configure({ effortCap: 'medium' })], ['catalog unavailable', (h: RealHarness) => { h.ctx.llm.listModels = async () => { throw new Error('offline') } }]] as const)('spec Scenario "同一步重试前门禁失效" (%s)', async (name, revoke) => {
+it.each(['allowed', 'denied', 'open fails', 'read fails'] as const)('cold grandchild checks its cold direct parent snapshot (%s)', async scenario => {
+ const h = await realHarness()
+ const signal = new AbortController().signal
+ const start = (parent: H['parent']) => h.ctx.subagents.startActivation({
+  parent, provider: 'spawn', label: 'Fixture child', prompt: [{ type: 'text', text: 'first task' }], signal, delivery: 'caller',
+ })
+ const parent = await start(h.parent)
+ const directParent = h.ctx.agents.get(parent.childId)!
+ await directParent.whenIdle()
+ directParent.session.append('subagent/model-selection-policy', {
+  allowedModels: [{ provider: 'claude', model: scenario === 'denied' ? 'claude-opus-5-5' : 'claude-haiku-5-5' }],
+ })
+ const activation = await start(directParent)
+ await h.ctx.agents.get(activation.childId)!.whenIdle()
+ await activation.dispose()
+ await parent.dispose()
+ expect(h.ctx.agents.get(parent.childId)).toBeUndefined()
+ const record = interruptedRecord(h, activation.childId, { parentId: parent.childId })
+ h.store.create(record as never)
+ const file = childFile(h.home, activation.childId)
+ const bytes = readFileSync(file)
+ const marker = readFileSync(`${file}.bound`)
+ const adapterCalls = h.calls.length
+ // Let the runtime resolve ancestry before injecting a failure into AUTO's request-time check.
+ let childRequest = false
+ h.ctx.on('agent/request', async ({ agent }, next) => {
+  if (agent.id !== activation.childId) return next()
+  childRequest = true
+  try { return await next() } finally { childRequest = false }
+ }, { prepend: true })
+ const realOpen = h.ctx.sessionData.open.bind(h.ctx.sessionData)
+ const readEvents = vi.fn().mockRejectedValue(new Error('cannot read direct parent events'))
+ const open = vi.spyOn(h.ctx.sessionData, 'open').mockImplementation(async (id, options) => {
+  const parentRead = childRequest && id === parent.childId && options.mode === 'read'
+  if (parentRead && scenario === 'open fails') throw new Error('cannot open direct parent')
+  const source = await realOpen(id, options)
+  if (parentRead && scenario === 'read fails') source.readEvents = readEvents
+  return source
+ })
+ try {
+  await h.ctx.subagents.sendMessage(h.parent, activation.childId, [{ type: 'text', text: 'resume the grandchild' }], { signal })
+  const child = h.ctx.agents.get(activation.childId)!
+  await child.whenIdle()
+  expect(h.ctx.agents.get(parent.childId)).toBeUndefined()
+  expect(open).toHaveBeenCalledWith(parent.childId, expect.objectContaining({ mode: 'read' }))
+  if (scenario === 'read fails') expect(readEvents).toHaveBeenCalledOnce()
+  if (scenario === 'allowed') {
+   expect(turnEnd(child)).toEqual({ kind: 'completed' })
+   expect(h.calls.slice(adapterCalls)).toEqual([expect.objectContaining(record.route)])
+   expect(h.store.get(child.id)?.status).toBe('applied')
+  } else {
+   expect(turnEnd(child)).toMatchObject({ kind: 'error', error: { message: expect.stringContaining('允许列表') } })
+   expect(h.calls).toHaveLength(adapterCalls)
+   expect(readFileSync(file)).toEqual(bytes)
+   expect(readFileSync(`${file}.bound`)).toEqual(marker)
+  }
+  expect(h.jev.bodies).toHaveLength(0)
+ } finally { open.mockRestore() }
+})
+it.each([
+ ['cap lowered', (h: RealHarness) => h.configure({ effortCap: 'medium' })],
+ ['catalog unavailable', (h: RealHarness) => { h.ctx.llm.listModels = async () => { throw new Error('offline') } }],
+ ['route revoked', (h: RealHarness) => vi.spyOn(h.ctx.subagentModelSelection, 'allowedRoutes').mockReturnValue([{ provider: 'claude', model: 'claude-opus-5-5' }])],
+ ['allowlist unavailable', (h: RealHarness) => vi.spyOn(h.ctx.subagentModelSelection, 'allowedRoutes').mockImplementation(() => { throw new Error('settings offline') })],
+] as const)('spec Scenario "同一步重试前门禁失效" (%s)', async (name, revoke) => {
  let revoked = false, failedOnce = false
  const h = await realHarness(request => {
   // The first child attempt fails with a retryable provider error; the retry must then be refused by the live gate.
@@ -857,28 +947,32 @@ it.each([['cap lowered', (h: RealHarness) => h.configure({ effortCap: 'medium' }
   failedOnce = true
   return (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { message: 'temporary', code: 'TEMP' } } } as never })()
  })
- let childId = ''
+ let recordBeforeRetry = ''
  const agentRequests: string[] = []
  h.ctx.on('agent/request', async (payload, next) => { if (payload.agent.session.header.origin === 'subagent') agentRequests.push(`${payload.turn}:${payload.step}`); return next() })
  h.ctx.on('agent/request-error', async (payload, next) => {
   await next()
   if (payload.agent.session.header.origin !== 'subagent') return { kind: 'fail' as const } as never
-  if (!revoked) { revoked = true; revoke(h) }
+  if (!revoked) {
+   recordBeforeRetry = readFileSync(childFile(h.home, payload.agent.id), 'utf8')
+   revoked = true
+   revoke(h)
+  }
   return { kind: 'retry' as const } as never
  })
  h.jev.set(json(200, { answers: { capability: { choice: 'bounded' }, depth: { choice: 'higher' } } }))
  expect((await h.invoke()).isError).not.toBe(true)
  await h.settle()
- const child = h.liveChild()!; childId = child.id
- const record = h.store.get(childId)!
+ const child = h.liveChild()!
+ const record = h.store.get(child.id)!
  expect(record.route).toMatchObject({ provider: 'claude', model: 'claude-haiku-5-5', reasoningEffort: 'high' })
  // Attempt 1 passed verification and reached the adapter; the retry's `agent/request` was dispatched (same step) and refused it.
  expect(agentRequests).toEqual(['1:1', '1:1'])
- expect(h.calls.filter(c => c.sessionId === childId)).toHaveLength(1)
+ expect(h.calls.filter(c => c.sessionId === child.id)).toHaveLength(1)
  const end = turnEnd(child)
  expect(end?.kind, name).toBe('error')
  expect(end?.error?.message ?? '').toMatch(/effort|catalog|目录|允许|offline|unavailable|不可用|cap/i)
  // Route, record and the child's selection are untouched.
- expect(h.store.get(childId)!.route).toEqual(record.route)
+ expect(readFileSync(childFile(h.home, child.id), 'utf8')).toBe(recordBeforeRetry)
  expect(child.model.current()).toMatchObject(record.route!)
 })

@@ -18,7 +18,6 @@ export const ui = {
   IconCheckOutlineRegular: () => h('svg', { 'data-check': true }),
   MenuSurface: forwardRef<HTMLDivElement, any>((props, ref) => h('div', { ...props, ref })),
   MenuGroup: ({ label, children }: any) => h('section', { role: 'group', 'aria-label': label }, children),
-  useAnchoredPosition: () => ({ top: 0, left: 0 }),
   focusWithoutRing: (el: HTMLElement) => el.focus(),
 } as unknown as SettingsUi
 

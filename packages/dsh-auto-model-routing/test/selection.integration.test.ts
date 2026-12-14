@@ -28,7 +28,7 @@ async function harness() {
  ctx.provide('launchEnvironment', createLaunchEnvironmentSnapshot([{ source: 'process', values: { OPENROUTER_API_KEY: 'sk-or-test' } }]) as never)
  for (const p of [SessionStore, SessionData, Projections, Agents, Prompt, Tools, Llm]) await ctx.plugin(p)
  await ctx.plugin(NativeToolRegistry)
- await ctx.plugin(Loop, { agents: null })
+ await ctx.plugin(Loop)
  const calls: GenerateOptions[] = []
  class Adapter extends LlmAdapter {
   async resolveModel(provider: string, model: string) { return { provider, id: model, name: model, reasoning: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id: ReasoningEffortId(id), name: id })) } } }

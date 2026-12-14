@@ -260,8 +260,8 @@ it('new_session_default_auto_does_not_reapply_after_plugin_restart', async () =>
  expect(await h.invoke('state',{sessionId:h.agent.id})).toMatchObject({mode:'MANUAL'})
 })
 
-it('empty_seed_is_not_a_fresh_auto_session', async () => {
- const h = await harness(depth('lower'), { defaultAuto:true, seed:[] })
+it('a zero-event fork does not inherit the new-session AUTO default', async () => {
+ const h = await harness(depth('lower'), { defaultAuto:true, session:'empty-fork' })
  expect(await h.invoke('state',{sessionId:h.agent.id})).toMatchObject({mode:'MANUAL'})
  await h.run('one')
  expect(h.jev.bodies).toHaveLength(0)
@@ -418,7 +418,7 @@ it('spec Scenario "新会话按默认模式创建"', async () => {
  try { expect(existsSync(join(unsupported.home, 'state/auto-model-routing/sessions'))).toBe(false) } finally { await child.dispose() }
  await closeHarness()
  // S0: an existing session with no recorded mode is announced as resumed (not freshly created): it stays MANUAL.
- const resumed = await harness(depth('lower'), { defaultAuto: true, seed: [] })
+ const resumed = await harness(depth('lower'), { defaultAuto: true, session: 'restore' })
  await resumed.ctx.serial('agent/created', { agent: resumed.agent, source: 'resume' })
  expect(await resumed.invoke('state', { sessionId: resumed.agent.id })).toMatchObject({ mode: 'MANUAL' })
  await resumed.run('one')

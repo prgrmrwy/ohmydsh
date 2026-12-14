@@ -94,3 +94,139 @@
 - **GIVEN** 官方允许列表的读取接口缺失、抛错或返回无效结构，首次派发时没有显式模型或 effort，Jev 判断成功且仍处于 AUTO
 - **WHEN** 派发受管子会话
 - **THEN** 没有任何候选被视为可用，写入 `status: "unsupported"` 与 `reason: "no-usable-route"` 并告警；请求不被改写
+
+### Requirement: 旧配置与旧记录只读兼容
+配置文件中的 `policy`、`mainEfforts`、`childRoutes` SHALL 在读取时被忽略：不影响任何路由，不使设置状态变为 `invalid`。设置读取响应 SHALL 以 `deprecated` 数组（按字母序）列出文件中存在的这些键；设置页在该数组非空时 SHALL 显示说明：这些旧映射已不再生效，下次保存设置时移除。保存设置 SHALL 不再写出这些键；提交含这些键的补丁 SHALL 按未知字段拒绝，配置文件字节不变。会话状态文件中的 `previous` 字段 SHALL 继续可读，系统不再写入新值。`judgements.jsonl` SHALL 不再被写入，保留供用量报告只读。`label` 端点收到 `label` 参数时 SHALL 返回 4xx 且不写入任何文件。子会话决策记录读取时 SHALL 只额外接受三个历史键 `version`（值为 1）、`policyVersion`（字符串）、`mappingVersion`（字符串），读取后丢弃；其它未知键、形状错误、身份不符一律 fail closed；写入 SHALL 严格校验，不含历史键。DSH 0.3 升级后，已有决策记录的 `path: "teammate"` SHALL 继续可读，并按既有身份、恢复和请求门禁处理，无需迁移该字段；经 `subagent` 新建的受管子会话（含 Team 成员）初始记录的 `path` SHALL 为 `ordinary`。
+
+#### Scenario: 旧映射配置不影响路由并在保存时移除
+- **GIVEN** 配置文件为 `{policy: "legacy", decisionToast: true, mainEfforts: {codex: {simple: "medium"}}, childRoutes: {claude: {simple: {model: "claude-haiku-5-5", reasoningEffort: "high"}}}}`；AUTO 主会话主模型 `claude-opus-5-5`，Jev 判 depth `baseline`
+- **WHEN** 发出主请求，读取设置，然后只提交 `{decisionToast: false}`
+- **THEN** 主请求 effort 为 `medium`；设置读取 `configStatus` 为 `ok`，`deprecated` 为 `["childRoutes", "mainEfforts", "policy"]`，设置页显示“不再生效”说明；保存后文件恰为 `{decisionToast: false}`，再次读取 `deprecated` 为空
+
+#### Scenario: 提交旧映射字段被拒
+- **GIVEN** 配置文件只含 `{defaultMode: "AUTO"}`
+- **WHEN** 分别提交 `{policy: "legacy"}`、`{mainEfforts: {claude: {simple: "low"}}}`、`{childRoutes: {}}`
+- **THEN** 三次都返回字段错误，配置文件字节不变
+
+#### Scenario: 旧判档账本不再增长且标注参数被拒
+- **GIVEN** `judgements.jsonl` 已有 3 行；AUTO 会话完成两个用户回合，其回复 m1 已绑定分配决策
+- **WHEN** 读取该文件，并以 `{sessionId, messageId: m1, label: "simple"}` 调用 `label` 端点
+- **THEN** 文件仍为 3 行；端点返回 4xx，反馈账本与 `judgements.jsonl` 均无新增行
+
+#### Scenario: 决策记录只容忍已知的历史键
+- **GIVEN** 五个决策记录文件：合法旧记录（含 `version: 1`、`policyVersion`、`mappingVersion`）；在合法记录上多一个 `task` 键；多一个拼错的 `rout` 键；`version: 2`；`childId` 与文件对应 id 不同
+- **WHEN** 对应子会话发出请求
+- **THEN** 第一个按记录 route 恢复；其余四个都拒绝请求，错误含“无法恢复”，模型请求与 Jev 请求数均为 0；写入含 `task` 键的记录同样抛错
+
+#### Scenario: 绑定标记存在但记录缺失或损坏
+- **GIVEN** 子会话已有绑定标记，记录文件被删除，或绑定标记内容与 id 不符
+- **WHEN** 该子会话发出请求
+- **THEN** 请求被拒绝，模型请求与 Jev 请求数均为 0，不重新判断、不继承父会话配置
+
+#### Scenario: 旧 teammate 决策按原 route 恢复
+- **GIVEN** 旧 Team 成员已有合法绑定和 `path: "teammate"` 的 applied 决策记录，直接父身份一致且既有请求门禁允许该 route
+- **WHEN** 升级到 DSH 0.3 后读取该决策，并恢复该子会话发出下一次请求
+- **THEN** 记录可读，保留 `path: "teammate"`，请求使用原 route，Jev 请求数为 0
+
+### Requirement: 用户回合与 Jev 输入
+系统 SHALL 只在 step 1 的 `agent/pre-step` 中、先执行 `await next()` 得到 `PreStepDecision` 后判定主会话用户回合并请求 Jev：结果为 `reject` 时 MUST NOT 请求 Jev、MUST NOT 记录本回合决定；结果为 `enter` 时只使用其 `messages`。**合格消息**为该次领取消息中 `source.kind` 严格等于 `"user"` 的消息；其它来源（含 `agent-instructions`、`plugin`、`plugin:<id>`、`runtime-context`、`time-context`、`skill-catalog`）与缺失 `source` 的消息 MUST NOT 贡献输入。合格消息数为 0 的回合不是用户回合，沿用上一用户回合的 depth 且不请求 Jev；首个用户回合之前无 depth 时不改写。分类输入为合格消息按领取顺序、消息内按块顺序的 `text` 块文本，以 `"\n"` 连接，经 `redact` 后取 `.slice(0, 8000)`；非文本块不贡献。决定 SHALL 按 (agent, turn) 保存，同回合后续请求（含同 turn/step 的错误重试）复用该决定。`origin = "subagent"` 会话 MUST NOT 走主会话判断；其路由只按「AUTO 决策与执行」处理；判断输入为绑定窗口中创建它的官方 `subagent` 工具调用（含 Team 模式下的 fresh 创建）参数里的任务文本 `prompt`，即子会话首条 user 消息的内容，运行体为子会话注入的非 user 消息不贡献输入。同一绑定窗口内由插件另建的子会话无法与工具调用区分，沿用已接受的绑定限制。
+
+#### Scenario: 步骤被拒时不请求 Jev
+- **GIVEN** 会话为 `AUTO`，下游 pre-step listener 对 step 1 返回 `{kind: reject}`
+- **WHEN** 该步骤被提交
+- **THEN** Jev 请求次数为 0，本回合无决定；之后同回合重新提交并 `enter` 时请求 Jev 1 次
+
+#### Scenario: 首轮真实领取序列只取用户消息
+- **GIVEN** step 1 领取消息依次为 `agent-instructions`（文本 A）、`plugin:dsh-memex`（文本 B）、`runtime-context`（文本 C）、`skill-catalog`（文本 D）、`user`（文本“修复登录 bug”）
+- **WHEN** 构造分类输入
+- **THEN** 分类输入恰为“修复登录 bug”
+
+#### Scenario: 多条用户消息按序拼接并截断
+- **GIVEN** step 1 领取两条 `user` 消息，第一条文本“先看日志”，第二条含文本“再改配置”与一个图片块；另有一条无 `source` 的消息（文本 X）
+- **WHEN** 构造分类输入
+- **THEN** 分类输入恰为“先看日志\n再改配置”；若拼接结果长度超过 8000，则等于其 `.slice(0, 8000)`
+
+#### Scenario: 同回合与重试复用决定
+- **GIVEN** 用户回合 T 首个请求已按 depth `higher` 输出 effort `high`
+- **WHEN** 回合 T 内第 2 至第 5 个请求到达，其中一次为同 (turn, step) 的错误重试
+- **THEN** 这些请求的 effort 均为 `high`，回合 T 内 Jev 请求次数为 1
+
+#### Scenario: 非用户回合沿用上一 depth
+- **GIVEN** 上一用户回合 depth 为 `higher`，会话为 `AUTO`，主模型 `claude-opus-5-5`
+- **WHEN** 一个由子会话完成通知开启的回合发出首个请求
+- **THEN** 该请求 effort 为 `high`，Jev 请求次数不增加
+
+#### Scenario: 子会话不走主会话判断
+- **GIVEN** 父会话为 `AUTO`，经官方 fresh 子会话工具创建子会话，工具参数 `prompt` 为“整理日志”；子会话首条进入消息另含运行体注入的非 user 指令
+- **WHEN** 子会话 `agent/created` 中进行判断
+- **THEN** 发往 Jev 的子任务 `state` 只含“整理日志”，不含注入指令文本；父会话本回合的决定与 Jev 请求次数不变
+
+### Requirement: AUTO 受管子会话范围
+
+AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 工具执行上下文（AsyncLocalStorage）内，以 `source = "startup"` 创建、且 `parentSession` 等于执行该工具的会话的子会话。DSH 0.3 已移除官方 `spawn_teammate`，Team 模式下的 fresh 成员也经 `subagent` 创建并按同一规则判定；AUTO MUST NOT 因 `spawn_teammate` 工具名开启绑定窗口。判定在子会话 `agent/created` 时一次完成：此刻根会话须为 AUTO、直接父会话 provider 须可读，并同步采样父配置。记录字段 `parentSelection` 形状为 `{provider: string, model?: string, reasoningEffort?: string}`，provider 非空，缺少模型或 effort 时相应退化候选不可用；该字段对新建初始记录必填，旧记录读取允许缺失，旧无 route 的 recommended 冷恢复直接 interrupted，不从现有父配置补造快照。已有 `.bound` 或 `source` 不是 `startup`（含 resume）时 MUST NOT 重写绑定。
+
+**已知限制（用户 2026-10-28 确认接受）**：官方 0.2.0-rc.2 的实测（`scripts/probe-managed-identity.mjs`）表明工具调用与目标子会话无法一一对应。DSH 0.3 继续按工具窗口、同父与 startup 绑定：工具执行窗口内若有插件以同一父会话直接创建子会话（含会发布 `subagent/catalog` 的服务直建），它与工具目标不可区分，会被一并视为受管。系统 MUST 在文档与 `childRouting` 说明中如实写明该限制，MUST NOT 声称能区分。窗口之外创建的插件子会话（如 Pet locus 按飞书消息创建）不受影响。
+
+其余 `origin = "subagent"` 会话（官方工具 ALS 上下文外插件直接创建的子会话，如 Pet locus、根会话为 MANUAL 时创建的子会话、`subagent_fork` 创建的子会话（含 Team 模式）、父 provider 无法读取的子会话）SHALL 原样放行：MUST NOT 请求 Jev、MUST NOT 改写请求、MUST NOT 写决策记录或绑定标记、MUST NOT 抛错；`childRouting` 返回 `{status: "unsupported"}`。根会话之后切到 `AUTO` MUST NOT 使这些子会话变为受管。孙会话按同一规则判定，provider 与模型锚定其直接父会话。
+
+受管子会话的完整性问题 SHALL 继续 fail closed（拒绝请求，不重新判断、不继承）：绑定标记存在但记录缺失或损坏、记录 `parentId` 与会话 `parentSession` 不符、已绑定 route 与实际请求头不符。
+
+#### Scenario: 官方工具创建的子会话受管
+- **GIVEN** 根会话 R 为 `AUTO`，provider `claude`、模型 `claude-opus-5-5`；目录与允许列表含 `claude-haiku-5-5`（支持 `low..xhigh`）；Jev 返回 bounded/baseline
+- **WHEN** R 分别在普通模式和 Team 模式下经官方 `subagent` 工具 fresh 创建子会话 C，C 发出第 1 个请求
+- **THEN** 两种模式下 C 均有绑定标记与 `path: "ordinary"` 的决策记录；请求为 `claude` / `claude-haiku-5-5` / `medium`；记录状态为 `applied`
+
+#### Scenario: 插件直接创建的子会话原样放行
+- **GIVEN** 根会话 R 为 `AUTO`
+- **WHEN** 在官方创建工具的 ALS 上下文之外，以 `meta: {origin: "subagent", parentSession: R}` 直接创建子会话 L 并让其发出第 1 轮请求
+- **THEN** 回合正常结束，无抛错；请求配置与官方合成配置深度相等；Jev 请求数为 0；L 无绑定标记与记录文件；`childRouting(L)` 为 `{status: "unsupported"}`
+
+#### Scenario: MANUAL 时创建的子会话在切到 AUTO 后仍放行
+- **GIVEN** 根会话 R 为 `MANUAL`，经官方 `subagent` 工具创建子会话 C
+- **WHEN** R 切到 `AUTO` 后 C 发出下一次请求
+- **THEN** 请求与官方合成配置深度相等，无抛错，Jev 请求数为 0，C 无记录文件
+
+#### Scenario: fork 子会话与父会话一致
+- **GIVEN** 根会话 R 为 `AUTO`，本回合 AUTO 已把 R 的 effort 设为 `high`
+- **WHEN** R 分别在普通模式和 Team 模式下经官方 `subagent_fork` 创建子会话 F，F 发出第 1 个请求
+- **THEN** 工具执行不抛错；F 的请求与官方合成配置深度相等；Jev 请求数不增加；F 无记录文件
+
+#### Scenario: 孙会话以直接父会话为锚
+- **GIVEN** 根会话 R 为 `AUTO`，受管子会话 C 已应用 route `claude` / `claude-sonnet-5-5` / `medium`
+- **WHEN** C 经官方 `subagent` 工具创建 G，Jev 对 G 返回 bounded/baseline
+- **THEN** G 受管，记录 `parentId` 为 C、`rootId` 为 R；G 的 route provider 为 `claude`
+
+#### Scenario: 创建期间根会话离开 AUTO 则不受管
+- **GIVEN** 根会话 R 为 `AUTO`，官方 `subagent` 工具已开始执行
+- **WHEN** 在子会话 `agent/created` 之前 R 被切为 `MANUAL`，随后子会话 C 创建并发出首个请求
+- **THEN** C 无绑定标记与记录文件；请求与官方合成配置深度相等；Jev 请求数为 0
+
+#### Scenario: 恢复通知不重写已有绑定
+- **GIVEN** 受管子会话 C 已有记录 route `claude` / `claude-haiku-5-5` / `medium`
+- **WHEN** 插件重启后 C 以 `source = "resume"` 触发 `agent/created`，且此时处于另一次官方工具执行窗口内
+- **THEN** C 的记录文件字节不变，不抛错；C 的下一次请求仍为原 route
+
+#### Scenario: 工具窗口外创建的插件子会话不被接管
+- **GIVEN** 根会话为 AUTO，官方 `subagent` 工具已执行完毕
+- **WHEN** 插件随后分别以 `agents.create` 与 `subagents.startActivation` 创建同父子会话 L1、L2，各进入首轮
+- **THEN** L1、L2 无绑定标记与记录，Jev 请求数为 0，请求与官方合成配置深度相等
+
+#### Scenario: 同窗口同父插件旁支一并受管且如实说明
+- **GIVEN** 根会话 R 为 AUTO、父 provider 可读；目录、允许列表和 effort 支持目标 route；Jev 固定返回 bounded/baseline
+- **WHEN** 分别在普通模式和 Team 模式下，在官方 `subagent` 的 ALS 上下文内、实际工具目标创建之前，以 R 为父调用 `subagents.startActivation` 创建 startup 插件旁支 L，再让 L 发出首个请求
+- **THEN** 两种模式各自的 L 均有绑定标记与记录，并进入受管首次路由；`childRouting(L).scopeNote` 恰为“按官方工具 ALS 上下文、同父与 startup 绑定；不能区分同窗口插件旁支，旁支可能一并受管。”；不以有无 `subagent/catalog` 决定绑定
+
+#### Scenario: provider 与父配置在绑定边界同步采样
+- **GIVEN** 官方工具入口时父配置为 A/Ma/Ea，子会话 `agent/created` 前已变为 B/Mb/Eb
+- **WHEN** 分别不传 provider、显式传入 provider X 创建受管子会话
+- **THEN** 两份 parentSelection 均为 B/Mb/Eb；前者解析 P 与 explicit.provider 为 B，后者为 X；不存在 A/Mb/Eb 的混合快照
+
+#### Scenario: 新初始记录缺少父快照被拒
+- **GIVEN** 一条本次新写 recommended 初始记录不含 parentSelection
+- **WHEN** 调用创建绑定记录的写入 API
+- **THEN** 写入被拒，记录与 bound 标记都不存在；旧 applied 记录无 parentSelection 仍能读取并按原 route 恢复
+
+#### Scenario: 受管子会话完整性问题仍拒绝
+- **GIVEN** 受管子会话 C 有绑定标记，但其记录文件的 `parentId` 被改为其它会话
+- **WHEN** C 发出请求
+- **THEN** 请求被拒绝，模型请求与 Jev 请求数均为 0

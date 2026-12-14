@@ -15,6 +15,7 @@ import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SpawnProvider from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as ToolSubagent from '@deepseek-ai/dsh-tool-subagent'
+import SubagentModelSelection from '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
 import { realpathSync } from 'node:fs'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionData from '@deepseek-ai/dsh-session-data-persisted'
@@ -45,7 +46,7 @@ export async function callTool(ctx: Context, agent: Parameters<Context['tools'][
 let close: (() => Promise<void>) | undefined
 /** Disposes the harness created last; call from `afterEach`. */
 export async function closePolicyHarness() { await close?.(); close = undefined }
-export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie-connector' = false, pendingPick = false, family: 'claude' | 'codex' | 'deepseek' = 'claude', selectFails: boolean | 'missing' = false, main: { provider?: string; model?: string; efforts?: string[]; defaultEffort?: string } = {}, strategies?: readonly FamilyStrategy[], extra: { gatedCredentials?: boolean; real?: boolean; adapter?: (request: GenerateOptions, attempt: number) => AsyncIterable<StreamChunk> | undefined } = {}) {
+export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie-connector' = false, pendingPick = false, family: 'claude' | 'codex' | 'deepseek' = 'claude', selectFails: boolean | 'missing' = false, main: { provider?: string; model?: string; efforts?: string[]; defaultEffort?: string } = {}, strategies?: readonly FamilyStrategy[], extra: { gatedCredentials?: boolean; real?: boolean; allowedModels?: { provider: string; model: string }[]; adapter?: (request: GenerateOptions, attempt: number) => AsyncIterable<StreamChunk> | undefined } = {}) {
   const provider = magpie || (family === 'deepseek' ? 'opencode-go' : family)
   const modelId = (id: string) => magpie ? `${family}/${id}` : id
   const modelIds = family === 'claude' ? ['claude-opus-5-5','claude-haiku-5-5','claude-sonnet-5-5'] : family === 'deepseek' ? ['deepseek-v5'] : ['gpt-6.1-sol','gpt-6-luna']
@@ -88,8 +89,10 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
   }
   for (const p of [SessionStore, SessionData, Projections, Agents,Prompt,Tools,Llm]) forks.push(await ctx.plugin(p))
   forks.push(await ctx.plugin(NativeToolRegistry))
-  forks.push(await ctx.plugin(Loop,{ agents: null }))
+  forks.push(await ctx.plugin(Loop))
+  const allowed = extra.allowedModels ?? modelIds.map(model => ({ provider, model: modelId(model) }))
   if (extra.real) {
+    forks.push(await ctx.plugin(SubagentModelSelection, { enabled: true, allowedModels: allowed }))
     forks.push(await ctx.plugin(FsLocal, { cwd: realpathSync(tmpdir()) })); forks.push(await ctx.plugin(WorkingDirectory, { defaultDirectory: realpathSync(tmpdir()) }))
     forks.push(await (ctx.plugin as unknown as (plugin: unknown) => PromiseLike<{ dispose(): unknown }>)(SessionQuery)) // its config type is mandatory in this composition; the default config applies
     forks.push(await ctx.plugin(SubagentRuntime)); forks.push(await ctx.plugin(SpawnProvider, { providerName: 'spawn' }))
@@ -107,7 +110,7 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
   let reachedGate: (() => void) | undefined
   /** Holds credential resolution; `reached` resolves once a judgement is waiting on it. */
   const holdCredentials = () => { let release!: () => void; const reached = new Promise<void>(done => { reachedGate = done }); credentialGate = new Promise<void>(done => { release = () => { credentialGate = undefined; done() } }); return Object.assign(() => release(), { reached }) }
-  ctx.provide('subagentModelSelection' as never, { current: () => ({ enabled: true, allowedModels: modelIds.map(model => ({ provider, model: modelId(model) })) }) } as never)
+  if (!extra.real) ctx.provide('subagentModelSelection', { allowedRoutes: () => allowed } as never)
   const selections: unknown[] = [], defaults: unknown[] = []
   // A metadata override describes a model whose effort set may not contain the fixture default.
   const keepEffort = main.provider === undefined && main.efforts === undefined && main.defaultEffort === undefined
@@ -141,7 +144,7 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
   let plugin = await ctx.plugin(Plugin, pluginConfig)
   // The Host routes need both the connection and the session controller; the "missing controller" case mounts neither.
   if (selectFails !== 'missing') await expect.poll(() => routes.size).toBe(9)
-  const parent = await ctx.agents.create({ sessionId: SessionId('parent'), agentOptions: picked }); handles.push(parent)
+  const parent = await ctx.agents.create({ sessionId: SessionId('parent'), agentOptions: picked, ...(extra.real ? { meta: { cwd: realpathSync(tmpdir()) } } : {}) }); handles.push(parent)
   // 0.2.2: the official selection is the agent's own `model` (no controller-side pending pick / consume).
   if (pendingPick) parent.agent.model.select(picked)
   const pickMain = (nextProvider: string, nextModel: string) => parent.agent.model.select({ provider: nextProvider, model: nextModel })
@@ -149,16 +152,20 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
   const run = async (agent: typeof parent.agent, text: string) => { agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })); await agent.whenIdle() }
   let n = 0
   let beforeChildRun: (() => unknown) | undefined
+  let beforeChildCreate: (() => unknown) | undefined
   let childTask = 'Apply the exact supplied mechanical transformation'
-  if (!extra.real) ctx.tools.register(defineTool({ name: 'subagent', description: 'Test official tool-dispatch boundary; not a real provider test', output: { schema: { type: 'object', additionalProperties: false, properties: { childId: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: value.childId ?? '' }] }, parameters: { prompt: { type: 'string' }, model: { type: 'string' }, reasoning_effort: { type: 'string' } }, execute: async (args, exec) => {
-    const child = await ctx.agents.create({ sessionId: SessionId(`child-${++n}`), parentAgent: exec.agent!, meta: { origin: 'subagent', parentSession: parent.agent.id }, agentOptions: { provider, model: args.model ?? modelId(modelIds[0]!) } }); handles.push(child)
+  if (!extra.real) ctx.tools.register(defineTool({ name: 'subagent', description: 'Test official tool-dispatch boundary; not a real provider test', output: { schema: { type: 'object', additionalProperties: false, properties: { childId: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: value.childId ?? '' }] }, parameters: { provider: { type: 'string' }, prompt: { type: 'string' }, model: { type: 'string' }, reasoning_effort: { type: 'string' } }, execute: async (args, exec) => {
+    await beforeChildCreate?.()
+    const from = exec.agent!
+    const agentOptions = { ...from.model.current(), ...(args.model ? { model: args.model } : {}) }
+    const child = await ctx.agents.create({ sessionId: SessionId(`child-${++n}`), meta: { origin: 'subagent', parentSession: from.id }, agentOptions }); handles.push(child)
     await beforeChildRun?.()
     await run(child.agent, typeof args.prompt === 'string' ? args.prompt : childTask)
     return { childId: child.agent.id }
   } }))
   // 0.2.2: tools.execute takes a raw call batch; return the single settled outcome (same shape the old single-call API returned).
   // The official tool's task text is its `prompt` argument (the child's first user message), as in the real `subagent` tool.
-  const invoke = (args: Record<string, unknown> = {}, signal?: AbortSignal) => callTool(ctx, parent.agent, 'subagent', { ...(extra.real ? { description: 'task' } : {}), prompt: childTask, ...args }, signal)
+  const invoke = (args: Record<string, unknown> = {}, signal?: AbortSignal, from = parent.agent) => callTool(ctx, from, 'subagent', { ...(extra.real ? { description: 'task' } : {}), prompt: childTask, ...args }, signal)
   /** Real stack only: the live managed child (the official runtime owns its lifetime) and its settled state. */
   const liveChild = () => ctx.agents.list().find(agent => agent.session.header.origin === 'subagent')
   const settle = async () => { await expect.poll(() => liveChild()).toBeDefined(); await liveChild()!.whenIdle() }
@@ -170,6 +177,7 @@ export async function harness(magpie: false | 'dsh-magpie-connect' | 'dsh-magpie
   close = async () => { for (const h of handles.reverse()) await h.dispose(); await plugin.dispose(); for (const f of forks.reverse()) await f.dispose(); await jev.close() }
   return { ctx, parent: parent.agent, handles, calls, invoke, liveChild, settle, callEndpoint, pickMain, store, modes, run, jev, configure, home, selections, defaults, timeline, warnings,
     tools: () => ctx.tools, setAnswer: (text: string) => { answer = text }, holdCredentials,
+    beforeChildCreate: (fn: (() => unknown) | undefined) => { beforeChildCreate = fn },
     beforeChildRun: (fn: (() => unknown) | undefined) => { beforeChildRun = fn }, setChildTask: (text: string) => { childTask = text },
     restart: async (next?: readonly FamilyStrategy[]) => { await plugin.dispose(); if (next) pluginConfig = { home, jevBase: jev.base, strategies: next }; plugin = await ctx.plugin(Plugin, pluginConfig) } }
 }

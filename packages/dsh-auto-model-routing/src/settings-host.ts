@@ -8,29 +8,35 @@ import type { RoutingCatalog } from './settings-contract.js'
 import { JevClient } from './jev.js'
 import { DECISION_SERVICES, type DecisionProvider } from './decision-service.js'
 import { resolvePreset } from './presets/index.js'
+import { isAllowedRouteList } from './routing.js'
 const keyRef = (provider: DecisionProvider = 'openrouter') => credentialRef(DECISION_SERVICES[provider].credential)
-interface AllowlistService { current(): { enabled: boolean; allowedModels: { provider: string; model: string }[] } }
+interface AllowlistService { allowedRoutes(): unknown }
 
 /** Only the fixed credential reference and public catalog metadata cross this adapter. */
 export function settingsHost(ctx: Context, store: SettingsStore) {
   const environment = launchEnvironmentOf(ctx)
   const credentials = () => ctx.get('credentials')
   const allowlist = (): RoutingCatalog['childAllowlist'] => {
-    // The optional provider is owned by dsh-tool-subagent, not this package.
-    const service = ctx.get('subagentModelSelection' as never) as AllowlistService | undefined
     try {
-      if (service) {
-        const current = service.current()
-        return { status: current.enabled ? 'enabled' : 'disabled', allowedModels: current.allowedModels }
+      const service = ctx.get('subagentModelSelection' as never) as AllowlistService | undefined
+      if (typeof service?.allowedRoutes === 'function') {
+        const routes = service.allowedRoutes()
+        if (routes === undefined) return { status: 'disabled', allowedModels: [] }
+        if (isAllowedRouteList(routes) && routes.length > 0) {
+          return { status: 'enabled', allowedModels: routes }
+        }
       }
     } catch { /* An unavailable policy must never broaden the allowed routes. */ }
     return { status: 'unavailable', allowedModels: [] }
   }
   /** One provider when routing; otherwise only the providers the allowlist names (never every host provider). */
   const catalog = async (only?: string): Promise<RoutingCatalog> => {
-    const childAllowlist = allowlist()
-    const wanted = new Set(only ? [only] : childAllowlist.allowedModels.map(r => r.provider))
-    const models = (await Promise.all(ctx.llm.listProviders().filter(p => wanted.has(p.id)).map(async provider => {
+    const childAllowlist = only ? undefined : allowlist()
+    const wanted = new Set(only ? [only] : childAllowlist?.allowedModels.map(r => r.provider))
+    let providers: ReturnType<typeof ctx.llm.listProviders>
+    try { providers = ctx.llm.listProviders() }
+    catch { providers = [] }
+    const models = (await Promise.all(providers.filter(p => wanted.has(p.id)).map(async provider => {
       try {
         return await Promise.all((await ctx.llm.listModels(provider.id)).map(async model => {
           try {
@@ -40,7 +46,8 @@ export function settingsHost(ctx: Context, store: SettingsStore) {
         })).then(entries => entries.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined))
       } catch { return [] }
     }))).flat()
-    return { models, childAllowlist }
+    // Route authorization must reflect changes made while directory metadata was loading.
+    return { models, childAllowlist: childAllowlist ?? allowlist() }
   }
   const keyStatus = async (provider: DecisionProvider = store.read().settings.decisionService?.provider ?? 'openrouter') => {
     const ref = keyRef(provider)

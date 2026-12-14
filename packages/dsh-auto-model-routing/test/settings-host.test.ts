@@ -23,7 +23,7 @@ it.each(['dsh-magpie-connect','dsh-magpie-connector','traex'])('%s catalog is re
  ctx.provide('launchEnvironment',createLaunchEnvironmentSnapshot([{source:'process',values:{}}]) as never)
  const listed:string[]=[]
  ctx.provide('llm',{listProviders:()=>[{id:provider},{id:'opencode-go'},{id:'unlisted'}],listModels:async(id:string)=>{listed.push(id);return [{id:'opencode-go/kimi-k3',name:'Kimi'}]},resolveModelInfo:async()=>({reasoning:{efforts:[{id:'high'}],defaultEffort:'high'}})} as never)
- ctx.provide('subagentModelSelection' as never,{current:()=>({enabled:true,allowedModels:[{provider:provider,model:'opencode-go/kimi-k3'},{provider:'opencode-go',model:'opencode-go/kimi-k3'}]})} as never)
+ ctx.provide('subagentModelSelection' as never,{allowedRoutes:()=>[{provider,model:'opencode-go/kimi-k3'},{provider:'opencode-go',model:'opencode-go/kimi-k3'}]} as never)
  const store=new SettingsStore(join(mkdtempSync(join(tmpdir(),'magpie-catalog-')),'config.json'))
  const host=settingsHost(ctx,store)
  const one=await host.catalog(provider)
@@ -34,6 +34,21 @@ it.each(['dsh-magpie-connect','dsh-magpie-connector','traex'])('%s catalog is re
  // The settings view only reads providers the allowlist names, never every host provider.
  expect(new Set(listed)).toEqual(new Set([provider,'opencode-go']))
  expect(view.models.map(m=>m.provider).sort()).toEqual([provider,'opencode-go'].sort())
+})
+it('provider catalog samples permissions after asynchronous model metadata loads', async () => {
+ const ctx = new Context()
+ ctx.provide('launchEnvironment', createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]) as never)
+ const target = { provider: 'codex', model: 'gpt-6-luna' }
+ const remaining = { provider: 'codex', model: 'gpt-6.1-sol' }
+ let allowed = [target, remaining]
+ ctx.provide('subagentModelSelection', { allowedRoutes: () => allowed } as never)
+ ctx.provide('llm', {
+  listProviders: () => [{ id: target.provider }],
+  listModels: async () => [{ id: target.model, name: target.model }],
+  resolveModelInfo: async () => { allowed = [remaining]; return {} },
+ } as never)
+ const host = settingsHost(ctx, new SettingsStore(join(mkdtempSync(join(tmpdir(), 'amr-catalog-')), 'config.json')))
+ expect((await host.catalog(target.provider)).childAllowlist).toEqual({ status: 'enabled', allowedModels: [remaining] })
 })
 it('provider keys are explicit and cannot mutate another service credential',async()=>{
  const writes:unknown[]=[];const refs:unknown[]=[]

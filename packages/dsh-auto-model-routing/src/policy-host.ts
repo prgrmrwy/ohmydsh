@@ -5,7 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import type { JevClient, Depth, PolicyMeasure } from './jev.js'
 import { CATEGORY_HINTS } from './jev.js'
-import { chooseChildRoute, policyEffort, validatePolicyRoute } from './routing.js'
+import { chooseChildRoute, isAllowedRouteList, policyEffort, validatePolicyRoute } from './routing.js'
 import { registry as builtin, type Registry } from './strategies/index.js'
 import { PolicyStore, type ChildDecision } from './policy-store.js'
 import type { RoutingState } from './state.js'
@@ -13,13 +13,13 @@ import type { AutomaticEffort, RoutingCatalog, Settings } from './settings-contr
 import { userInput } from './input.js'
 import { buildState, previousTurn, redact } from './context.js'
 import { isRecord } from './settings-validation.js'
-import { autoSupportedModel, currentMainSelection, mainSupported } from './support.js'
+import { autoSupportedModel } from './support.js'
 import { resolvePreset } from './presets/index.js'
 
 export function policyHost(ctx: Context, deps: { selectModel: (request: { sessionId: string; provider: string; model: string; reasoningEffort: string }) => Promise<unknown>; feedback: FeedbackBook; jev: JevClient; state: RoutingState; store: PolicyStore; settings: () => Settings; catalog: (provider?: string) => Promise<RoutingCatalog>; registry?: Registry }) {
   const registry = deps.registry ?? builtin
   const familyOf = (model: string) => registry.familyOfMainModel(model)?.id
-  const delegation = new AsyncLocalStorage<{ parentId: string; rootId: string; path: ChildDecision['path']; explicit: { provider?: string; model?: string; reasoningEffort?: string }; prompt: string }>()
+  const delegation = new AsyncLocalStorage<{ parentId: string; rootId: string; explicit: { provider?: string; model?: string; reasoningEffort?: string }; prompt: string }>()
   const rootOf = (agent: Agent): Agent | undefined => {
     let current: Agent | undefined = agent
     for (let i = 0; current && i < 32; i++) {
@@ -65,29 +65,35 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
     ctx.logger.warn(`auto-model-routing: child ${record.childId} not routed (${reason}); running with DSH defaults`)
     return next
   }
-  const capturedAllowlist = (parentId: string) => {
-    const events: readonly { type: string; data: unknown }[] = ctx.agents.get(SessionId(parentId))?.session.snapshotEvents() ?? []
-    const captured = events.find(event => event.type === 'subagent/model-selection-policy')
-    if (!captured) return undefined
-    const allowed = (captured.data as { allowedModels?: unknown }).allowedModels
-    return Array.isArray(allowed) ? allowed as { provider: string; model: string }[] : []
+  const capturedAllowlist = async (parentId: string, signal: AbortSignal) => {
+    try {
+      const id = SessionId(parentId)
+      const parent = ctx.agents.get(id)?.session
+      // A descendant can resume while its direct parent is still cold.
+      const source = parent ?? await ctx.get('sessionData')?.open(id, { mode: 'read', signal })
+      if (!source) return []
+      const events: readonly { type: string; data: unknown }[] = await source.readEvents()
+      const captured = events.find(event => event.type === 'subagent/model-selection-policy')
+      if (!captured) return undefined
+      const { data } = captured
+      const allowed = isRecord(data) ? data.allowedModels : undefined
+      return isAllowedRouteList(allowed) ? allowed : []
+    } catch { return [] }
   }
   ctx.on('tools/execute', async (exec, next) => {
-    if (!['subagent','spawn_teammate'].includes(exec.name) || !exec.agent) return next()
+    // Team creation also uses the fresh subagent tool in 0.3.
+    if (exec.name !== 'subagent' || !exec.agent) return next()
     const args = isRecord(exec.arguments) ? exec.arguments : {}
-    // Fork copies the parent: AUTO does not manage it and opens no binding window.
-    if (exec.name === 'spawn_teammate' && args.context === 'fork') return next()
     const root = rootOf(exec.agent)
     if (!root || !enabled(root.id)) return next()
     const explicit = { ...(typeof args.provider === 'string' && args.provider ? { provider: args.provider } : {}),
-      ...(typeof args.model === 'string' ? { model: args.model } : {}),
-      ...(typeof args.reasoning_effort === 'string' ? { reasoningEffort: args.reasoning_effort } : {}) }
-    // The official tools' task text is `args.prompt`: the child's first user message, and the only input of its judgement.
-    return delegation.run({ parentId: exec.agent.id, rootId: root.id, path: exec.name === 'spawn_teammate' ? 'teammate' : 'ordinary', explicit, prompt: typeof args.prompt === 'string' ? args.prompt : '' }, next)
+      ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
+      ...(typeof args.reasoning_effort === 'string' && args.reasoning_effort ? { reasoningEffort: args.reasoning_effort } : {}) }
+    return delegation.run({ parentId: exec.agent.id, rootId: root.id, explicit, prompt: typeof args.prompt === 'string' ? args.prompt : '' }, next)
   })
   /**
    * Managed child, `agent/created` (startup): bind, sample the parent, judge (awaited with the creation signal, before the first
-   * message is delivered) and write the route into the child's own selection. DSH 0.2.2 fixes each step's selection at the start of the
+   * message is delivered) and write the route into the child's own selection. DSH 0.3 fixes each step's selection at the start of the
    * step, so the route must already be the child's selection by then; nothing is saved as a global default.
    */
   const routeChild = async (agent: Agent, initial: ChildDecision, prompt: string, signal: AbortSignal) => {
@@ -112,11 +118,14 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
       measure = result
       capability = result.capability ?? 'bounded'; depth = result.depth
     }
+    const captured = await capturedAllowlist(record.parentId, signal)
+    if (!current()) { fallback(record, 'mode-changed'); return }
+    if (signal.aborted) { fallback(record, 'jev-cancelled'); return }
     const catalog = await deps.catalog(explicit.provider)
     if (!current()) { fallback(record, 'mode-changed'); return }
     if (signal.aborted) { fallback(record, 'jev-cancelled'); return }
     const parent = record.parentSelection ?? { provider: explicit.provider }
-    const chosen = chooseChildRoute({ provider: explicit.provider, parent, explicit, capability, depth, catalog, cap: deps.settings().effortCap, captured: capturedAllowlist(record.parentId) }, registry)
+    const chosen = chooseChildRoute({ provider: explicit.provider, parent, explicit, capability, depth, catalog, cap: deps.settings().effortCap, captured }, registry)
     if ('fallback' in chosen) { fallback(record, chosen.fallback); return }
     const route = chosen.route
     record = { ...record, route, status: 'recommended', decision: { id: ++decisionId, source: 'subagent', tier: capability, depth, capability, effort: route.reasoningEffort, model: route.model, provider: route.provider, status: 'recommended', ms: measure?.ms ?? 0, decisionProvider: measure?.decisionProvider ?? 'explicit', decisionModel: measure?.decisionModel ?? '未调用', ...(measure?.confidence !== undefined ? { confidence: measure.confidence } : {}), ...(measure?.capabilityConfidence !== undefined ? { capabilityConfidence: measure.capabilityConfidence } : {}), ...(measure?.probabilities ? { probabilities: measure.probabilities } : {}), ...(measure?.capabilityProbabilities ? { capabilityProbabilities: measure.capabilityProbabilities } : {}) } }
@@ -151,7 +160,7 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
     const routeProvider = binding.explicit.provider ?? provider
     if (typeof provider !== 'string' || !provider || typeof routeProvider !== 'string' || !routeProvider) return
     const family = registry.familyOfMainModel(binding.explicit.model ?? (typeof model === 'string' ? model : undefined))?.id
-    const record: ChildDecision = { childId: agent.id, parentId: binding.parentId, rootId: binding.rootId, path: binding.path, status: 'recommended',
+    const record: ChildDecision = { childId: agent.id, parentId: binding.parentId, rootId: binding.rootId, path: 'ordinary', status: 'recommended',
       explicit: { ...binding.explicit, provider: routeProvider }, ...(family ? { family } : {}),
       parentSelection: { provider, ...(typeof model === 'string' ? { model } : {}), ...(typeof effort === 'string' ? { reasoningEffort: effort } : {}) } }
     deps.store.create(record)
@@ -165,7 +174,7 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
   ctx.on('agent/disposed', ({ agent }) => { pending.delete(agent.id); childPreset.delete(agent.id); mainStatus.delete(agent.id); mainDecided.delete(agent.id); return undefined })
   /**
    * Main session, every step: compute the step's effort and apply it before the request is prepared.
-   * DSH 0.2.2 pins `model.current()` at the start of each pre-step and fails any `agent/request` result that differs from it,
+   * DSH 0.3 pins `model.current()` at the start of each pre-step and fails any `agent/request` result that differs from it,
    * so the effort is synced to the official selection first and then written into the step's pinned selection (the object
    * the request is prepared from; see spec「本步选择改写依赖运行体核验」). Only the effort is touched, never provider/model.
    */
@@ -216,7 +225,7 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
       const old = main.get(agent)
       if (input.userTurn) {
         // The main model left AUTO's registered families: judge nothing, rewrite nothing.
-        if (!mainSupported(currentMainSelection(ctx, agent), registry)) { lockUnsupportedMain(agent); return decision }
+        if (!autoSupportedModel(payload.modelSelection.model, registry)) { lockUnsupportedMain(agent); return decision }
         applied.delete(agent.id)
         mainStatus.delete(agent.id)
         const startedEpoch = epoch(agent.id)
@@ -241,7 +250,7 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
   ctx.on('agent/request', async (payload, next) => {
     const config = await next()
     const agent = payload.agent
-    // Main sessions are handled in the pre-step (DSH 0.2.2 rejects a request config that differs from the step's pinned selection).
+    // Main sessions are handled in the pre-step (DSH 0.3 rejects a request config that differs from the step's pinned selection).
     if (agent.session.header.origin !== 'subagent') return config
     // Managed children: the route was written into the child's own selection at `agent/created`; this listener only verifies it,
     // on every attempt (retries included), and returns the request unchanged.
@@ -252,7 +261,8 @@ export function policyHost(ctx: Context, deps: { selectModel: (request: { sessio
     if (!record?.route) return config
     if (record.status === 'failed') throw new Error('实际应用失败；暂停子请求并询问用户')
     // Existing routed instances keep their initial route; live gates are re-checked on every request.
-    validatePolicyRoute(await deps.catalog(record.route.provider), record.route.provider, record.route.model, record.route.reasoningEffort, deps.settings().effortCap, capturedAllowlist(record.parentId))
+    const captured = await capturedAllowlist(record.parentId, payload.signal)
+    validatePolicyRoute(await deps.catalog(record.route.provider), record.route.provider, record.route.model, record.route.reasoningEffort, deps.settings().effortCap, captured)
     if (config.provider !== record.route.provider || config.model !== record.route.model || config.reasoningEffort !== record.route.reasoningEffort) {
       const preset = childPreset.get(agent.id)
       if (record.decision) latest.set(record.rootId, { ...record.decision, status: 'failed', ...(preset && record.decision.decisionProvider !== 'explicit' ? { preset } : {}) })

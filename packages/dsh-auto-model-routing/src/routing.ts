@@ -1,8 +1,20 @@
 import type { Capability, Depth } from './jev.js'
 import { AUTO_EFFORTS, type AutomaticEffort, type RoutingCatalog } from './settings-contract.js'
 import { registry as builtin, type Registry } from './strategies/index.js'
+import { isRecord } from './settings-validation.js'
 
 type Allowed = readonly { provider: string; model: string }[]
+export function isAllowedRouteList(value: unknown): value is Allowed {
+  if (!Array.isArray(value)) return false
+  const seen = new Set<string>()
+  for (const route of value) {
+    if (!isRecord(route) || typeof route.provider !== 'string' || !route.provider || typeof route.model !== 'string' || !route.model) return false
+    const key = JSON.stringify([route.provider, route.model])
+    if (seen.has(key)) return false
+    seen.add(key)
+  }
+  return true
+}
 const listed = (list: Allowed, provider: string, model: string) => list.some(m => m.provider === provider && m.model === model)
 
 /** Whether a route is usable now: live catalog, enabled official allowlist, captured allowlist (if any) and the effort cap. */

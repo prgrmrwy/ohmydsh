@@ -22,11 +22,10 @@ English · [简体中文](README.zh.md)
 | Scenario | AUTO behavior | Current boundary |
 |---|---|---|
 | Main-agent user turn | Judge effort for each new user turn; keep the main model | Not rejudged at every tool step; model must support the effort |
-| Official fresh `subagent` | Select and bind child model + effort before its first request | Ordinary Claude/GPT child calls verified against a live provider; catalog and allowlist apply |
-| Official fresh `spawn_teammate` | Bind the new teammate's model + effort using the same policy | Mock-host coverage; real-provider teammate acceptance remains unverified |
-| Resume or continue a bound child | Replay its initial allocation without rejudging | Requires the plugin enabled and intact route records |
-| Explicit model / effort | Preserve the specified dimension; judge only the other | Both specified: validate without calling Jev |
-| Fork, third-party or unbound creation paths | No automatic-allocation guarantee | Unbound children (including fork) pass through untouched; the preview reports fork as unsupported, and AUTO never silently substitutes a route |
+| Official fresh `subagent`, including Team members | Select and bind child model + effort before its first request | Catalog and allowlists apply |
+| Resume or continue a bound child | Reuse its initial route without rejudging | Requires the plugin enabled, intact route records and authorization at request time |
+| Explicit model / effort | Preserve the specified dimension and judge only the other | With both specified, validate without calling Jev |
+| Fork and other unbound creation paths | Use the host's selection without AUTO routing | The official fork inherits the parent configuration. The preview reports fork as unsupported |
 
 This describes official integration paths—not acceptance of every DSH entry point, CLI/TUI interface or third-party plugin. The Web UI is the currently verified interface. MANUAL makes no new judgments. `route_subagent` is a preview, not a required step before dispatch.
 
@@ -36,9 +35,9 @@ This describes official integration paths—not acceptance of every DSH entry po
 
 **Planned direction:** add learning, evaluation and policy adjustment based on local feedback and execution outcomes, so AUTO can better fit your tasks. **Automatic learning and feedback-driven tuning are not implemented yet.** Today's records support later evaluation; they are not evidence of measured quality gains or cost savings.
 
-**Install.** This version line requires DSH `>=0.2.2-rc.1 <0.3.0` (tested with `0.2.2-rc.1`), Web UI, Node.js `>=22.19`.
+**Install.** AUTO 0.8.0 requires DSH `>=0.3.0-rc.1 <0.4.0-0`, Web UI and Node.js `^24.22.3 || >=26.13.1`.
 
-**Version lines.** DSH 0.2.0–0.2.1 hosts stay on the published 0.7.0 (or 0.6.x); pin `0.7.0` exactly there. DSH 0.2.2 and later use 0.7.1 and later. A 0.2.1 host refuses to load 0.7.1 through its `engines.dsh` check, so it never half-loads. The floor moved to `0.2.2-rc.1` because AUTO now relies on `agent.model.select` and on 0.2.2's per-step selection pinning, neither of which exists in 0.2.0/0.2.1 — see the [Changelog](CHANGELOG.md).
+**Version lines.** On DSH 0.2.2, pin AUTO to `0.7.1`. On DSH 0.2.0–0.2.1, pin AUTO to `0.7.0`. See the [Changelog](CHANGELOG.md).
 
 ```sh
 dsh plugin --profile web add dsh-auto-model-routing
@@ -59,12 +58,12 @@ Restart DSH and refresh the Web page. In **Settings → Auto model routing**, ch
 
 ### Main model stays fixed; children are selected separately
 
-- **Main chat:** `lower / baseline / higher` moves at most one supported effort step below/at/above the model's verified recommended starting point. The cap defaults to `xhigh`; AUTO never selects `max`. It keeps the main provider/model and applies the effort at the start of every step (the `agent/pre-step`, where DSH 0.2.2 has fixed the step's selection but not yet built the request): it first syncs the effort through official `selectModel`, which also saves global defaults, then writes it into that step's pinned selection, so the first request of the turn already carries it. If the sync fails, or the runtime hands over a frozen selection, a warning is logged and the step keeps the official effort (a frozen selection takes effect from the next step); MANUAL requests pass through unchanged and bound children never write the main selection. This relies on an implementation detail of the runtime and is pinned by `test/runtime-selection.e2e.test.ts`.
+- **Main chat:** `lower / baseline / higher` moves at most one supported effort step below/at/above the model's verified recommended starting point. The cap defaults to `xhigh`; AUTO never selects `max`. It keeps the main provider/model and applies the effort at the start of every step (the `agent/pre-step`, after DSH 0.3 pins the step's selection and before it builds the request): it first syncs the effort through official `selectModel`, which also saves global defaults, then writes it into that step's pinned selection, so the first request of the turn already carries it. If the sync fails, or the runtime hands over a frozen selection, a warning is logged and the step keeps the official effort (a frozen selection takes effect from the next step); MANUAL requests pass through unchanged and bound children never write the main selection. This relies on an implementation detail of the runtime and is pinned by `test/runtime-selection.e2e.test.ts`.
 - **Registered families only:** AUTO manages a main model only when its family has a registered strategy; `claude-` and `gpt-` ship built in, and the id is matched after any transport prefix. Selecting any other main model — DeepSeek, GLM, Grok, Gemini, Kimi, Qwen, … — switches the session to MANUAL and locks the chip: it shows an outlined info icon, and hovering the whole button explains the support scope with an issue/PR link to the repository. Switching back to a supported model restores a clickable MANUAL chip; AUTO is never re-enabled automatically. Adding a family is a data change, not an engine change: see [custom model families](#custom-model-families).
 - **Fresh children:** capability is `bounded / analytical / frontier`; effort is judged separately. Claude slots are Haiku / Sonnet / Opus 5.5; GPT slots are Luna / Sol / Sol. The current catalog, supported efforts and official child allowlist must all permit the route. Routes keep the parent's exact provider and full model ids, including any transport prefix; there is no fallback to another provider.
 - **Explicit choices win:** specifying a model or effort leaves only the other dimension to judge. Specifying both skips Jev and validates the route. Missing task scope stops delegation rather than guessing.
-- **Official creation binds the route:** fresh `subagent` and fresh `spawn_teammate` paths bind an exact child identity when the child is created: the judgement runs in the child's `agent/created` (awaited before its first message is delivered, cancellable with the creation) and the route is written into the child's own selection, never into global defaults. `agent/request` only verifies it on every attempt, retries included. `route_subagent` is an optional preview—not proof of application and not a user constraint to copy into a subsequent call; a MANUAL root session makes it return `routed: false` without judging or writing state. Fork and unbound creation paths are unsupported; there is no silent substitution.
-- **Resume keeps the initial route.** Switching the root to MANUAL stops new judgments; already bound children retain their initial route (a child recorded by 0.2.1 but interrupted before its first request gets its route written on resume, without a new judgement). `applied` means the actual request configuration matched, **not** that the task succeeded. Ordinary Claude/GPT child calls were tested against a live provider; fresh teammate routing and cold resume have mock-host coverage, not real-provider teammate acceptance.
+- **Official creation binds the route.** DSH 0.3 uses fresh `subagent` for ordinary delegation and Team member creation. AUTO binds the child at `agent/created` and waits for the decision before the first message. Cancelling creation also cancels the decision. If a plugin starts another child with the same parent inside that `subagent` call, AUTO cannot distinguish the two and may bind both. It writes the route to the child's own selection. `agent/request` verifies the route on every attempt, including retries. Use `route_subagent` for optional preview and pass only user- or lead-specified routing values when creating the child. In MANUAL, the preview returns `routed: false` without judging or writing state. Fork and other unbound creation paths use the host's selection.
+- **Resume keeps the initial route.** Switching the root to MANUAL stops new judgments. An already bound child keeps its initial route, including a child interrupted before its first request on DSH 0.2.1. Historical `teammate` route records remain readable. `applied` means the actual request configuration matched the route. Earlier live-provider tests covered ordinary Claude/GPT child calls. The DSH 0.3 integration tests use a mock provider for fresh child routing and cold resume.
 
 ### Choose the decision service
 
@@ -139,7 +138,7 @@ A new family changes which main models AUTO manages and which slot models child 
 ## Architecture
 <!-- section: architecture -->
 
-The diagram at the top shows the AUTO paths. Main failures disable AUTO; child failures stop dispatch. Explicit model/effort constraints are preserved. MANUAL makes no new judgments and fork is unsupported. Feedback does not automatically alter routing.
+The diagram at the top shows the AUTO paths. Main failures disable AUTO; child failures stop dispatch. Explicit model/effort constraints are preserved. MANUAL makes no new judgments. AUTO leaves fork routing to DSH. Feedback does not automatically alter routing.
 
 Entry: [index.ts](src/index.ts). Enforcement: [policy-host.ts](src/policy-host.ts). Actual rubric: [rubric.json](src/presets/reasoning-depth/rubric.json). Family strategies (supported models, effort starting points, capability slots): [strategies](src/strategies/index.ts); routing: [routing.ts](src/routing.ts). UI: [client](src/client/index.ts). Coverage and limitations (historical records): [development verification](docs/policy-v2-development.md), [host capability report](docs/host-capability-report.md).
 
