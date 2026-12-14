@@ -5,7 +5,7 @@ import type { RoutingState } from './state.js'
 export interface AgentRef { id: string; origin?: string }
 type Resolve = (id: string) => Promise<AgentRef | undefined>
 const invalid = () => Response.json({ error: 'invalid request' }, { status: 400 })
-const unknown = () => Response.json({ error: 'unknown ordinary session' }, { status: 404 })
+export const unknownSession = () => Response.json({ error: 'unknown ordinary session' }, { status: 404 })
 
 /** Validates the session and applies `setMode`; the caller adds the policy host's view to the response. */
 export async function endpoint(operation: 'state' | 'setMode', body: unknown, resolveAgent: Resolve, state: RoutingState): Promise<Response> {
@@ -13,7 +13,7 @@ export async function endpoint(operation: 'state' | 'setMode', body: unknown, re
   const { sessionId, mode } = body as { sessionId?: unknown; mode?: unknown }
   if (typeof sessionId !== 'string' || !sessionId || (operation === 'setMode' && mode !== 'AUTO' && mode !== 'MANUAL')) return invalid()
   const agent = await resolveAgent(sessionId)
-  if (!agent || agent.origin === 'subagent') return unknown()
+  if (!agent || agent.origin === 'subagent') return unknownSession()
   if (operation === 'setMode') state.setMode(sessionId, mode as 'AUTO' | 'MANUAL')
   return Response.json(state.read(sessionId))
 }
@@ -23,7 +23,7 @@ export async function observeEndpoint(body: unknown, resolveAgent: Resolve, book
   const { sessionId, messageId } = body as { sessionId?: unknown; messageId?: unknown }
   if (typeof sessionId !== 'string' || !sessionId || typeof messageId !== 'string' || !messageId) return invalid()
   const agent = await resolveAgent(sessionId)
-  if (!agent || agent.origin === 'subagent') return unknown()
+  if (!agent || agent.origin === 'subagent') return unknownSession()
   const binding = book.lookup(sessionId, messageId)
   if (binding) try { book.fact(sessionId, binding.decisionId, 'exposed') } catch { warn() }
   return Response.json({})
@@ -36,7 +36,7 @@ export async function labelEndpoint(body: unknown, resolveAgent: Resolve, book: 
   const { sessionId, messageId } = body as { sessionId?: unknown; messageId?: unknown }
   if (typeof sessionId !== 'string' || !sessionId || typeof messageId !== 'string') return invalid()
   const agent = await resolveAgent(sessionId)
-  if (!agent || agent.origin === 'subagent') return unknown()
+  if (!agent || agent.origin === 'subagent') return unknownSession()
   const hasFeedback = Object.hasOwn(body, 'feedback')
   const feedback = (body as { feedback?: unknown }).feedback
   if (hasFeedback && feedback !== null && !allocationFeedback.includes(feedback as typeof allocationFeedback[number])) return Response.json({ error: 'invalid feedback' }, { status: 400 })

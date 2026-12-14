@@ -9,7 +9,7 @@ import { SettingsStore } from './settings.js'
 import { settingsHost } from './settings-host.js'
 import { homedir } from 'node:os'
 import { FileStateStore, RoutingState } from './state.js'
-import { endpoint, labelEndpoint, observeEndpoint, type AgentRef } from './endpoints.js'
+import { endpoint, labelEndpoint, observeEndpoint, unknownSession, type AgentRef } from './endpoints.js'
 import { FeedbackBook } from './feedback.js'
 import { JevClient } from './jev.js'
 import { routeSubagentTool } from './subagent-tool.js'
@@ -64,15 +64,35 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 
   ctx.inject(['connection', 'sessionController'], child => {
-    const modeRequest = async (operation: 'state' | 'setMode', payload: unknown): Promise<Response> => {
+    const isVisibleSubagent = async (sessionId: string, signal: AbortSignal): Promise<boolean> => {
+      try {
+        const { items } = await child.sessionController.list({}, signal)
+        return items.some(item => item.sessionId === sessionId && item.origin === 'subagent')
+      } catch { return false }
+    }
+    const childRoutingRequest = async (payload: unknown, signal: AbortSignal): Promise<Response> => {
+      const sessionId = (payload as { sessionId?: unknown })?.sessionId
+      if (typeof sessionId !== 'string' || !sessionId) return Response.json({ error: 'invalid request' }, { status: 400 })
+      if (!await isVisibleSubagent(sessionId, signal)) return Response.json({ error: 'unknown child session' }, { status: 404 })
+      const record = policy.status(sessionId)
+      return Response.json(record ? { ...record, scopeNote: SCOPE_NOTE } : { status: 'unsupported', reason: '没有已绑定的子任务决策' })
+    }
+    const modeRequest = async (operation: 'state' | 'setMode', payload: unknown, signal = new AbortController().signal): Promise<Response> => {
       const resolveAgent = async (id: string) => {
         const result = await child.sessionController.resolveAgent(id as never)
         return 'agent' in result ? ref(result.agent) : undefined
       }
       // Child sessions have no AUTO chip: answer before any support check, lock or decoration.
-      if (operation === 'state' && typeof (payload as { sessionId?: unknown })?.sessionId === 'string') {
-        const target = await resolveAgent((payload as { sessionId: string }).sessionId)
-        if (target?.origin === 'subagent') return Response.json({ applicable: false })
+      const targetId = (payload as { sessionId?: unknown })?.sessionId
+      if (operation === 'state' && typeof targetId === 'string' && targetId) {
+        const result = await child.sessionController.resolveAgent(targetId as never)
+        if ('error' in result) {
+          if (result.error.code !== 'session/agent-busy') return unknownSession()
+          // The ordinary resolver leaves subagents to their owner. Confirm identity through the official passive visibility list.
+          if (!await isVisibleSubagent(targetId, signal)) return unknownSession()
+          return Response.json({ applicable: false })
+        }
+        if (result.agent.session.header.origin === 'subagent') return Response.json({ applicable: false })
       }
       let manualDecision: { sessionId: string; decisionId: number } | undefined
       if (operation === 'setMode' && typeof (payload as { sessionId?: unknown })?.sessionId === 'string') {
@@ -119,13 +139,11 @@ export function apply(ctx: Context, config: Config = {}): void {
           }
           const payload = enveloped ? wire.payload : body
           const response = operation === 'childRouting'
-            ? (typeof (payload as { sessionId?: unknown })?.sessionId === 'string'
-              ? Response.json((record => record ? { ...record, scopeNote: SCOPE_NOTE } : { status: 'unsupported', reason: '没有已绑定的子任务决策' })(policy.status((payload as { sessionId: string }).sessionId)))
-              : Response.json({ error: 'invalid request' }, { status: 400 }))
+            ? await childRoutingRequest(payload, request.signal)
             : operation === 'settings' || operation === 'saveSettings' || operation === 'setKey' || operation === 'testDecision'
             ? await hostSettings.endpoint(operation, payload)
             : operation === 'observe' ? await observeEndpoint(payload, resolveAgent, feedback, () => ctx.logger.warn('auto-model-routing: could not record exposure'))
-            : operation === 'label' ? await labelEndpoint(payload, resolveAgent, feedback) : await modeRequest(operation, payload)
+            : operation === 'label' ? await labelEndpoint(payload, resolveAgent, feedback) : await modeRequest(operation, payload, request.signal)
           if (!enveloped) return response
           const value = await response.json()
           return Response.json({ type: 'server-response', rpcId: wire.rpcId, result: response.ok ? { ok: true, value } : { ok: false, error: { code: 'invalid-request', message: value.error, details: { issues: value.issues ?? [] } } } })

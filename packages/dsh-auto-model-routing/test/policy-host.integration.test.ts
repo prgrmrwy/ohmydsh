@@ -705,6 +705,117 @@ it('spec Scenario "未登记 provider 的 GPT 主会话可以派子任务"', asy
 const realHarness = (adapter?: Parameters<typeof harness>[6] extends infer E ? (E extends { adapter?: infer A } ? A : never) : never) =>
  harness(false, false, 'claude', false, {}, undefined, { real: true, ...(adapter ? { adapter } : {}) })
 type RealHarness = Awaited<ReturnType<typeof realHarness>>
+it('reads live and finished official children through HTTP and RPC without waking or writing', async () => {
+ let markStarted!: () => void, release!: () => void
+ const started = new Promise<void>(resolve => { markStarted = resolve })
+ const hold = new Promise<void>(resolve => { release = resolve })
+ const h = await harness(false, false, 'claude', false, {}, undefined, { real: true, officialReads: true, adapter: () => (async function* () {
+  markStarted()
+  await hold
+  yield { type: 'finish', reason: { kind: 'stop' } }
+ })() })
+ const invocation = h.invoke()
+ const resolveAgent = vi.spyOn(h.ctx.sessionController, 'resolveAgent')
+ const readBoth = async (operation: 'state' | 'childRouting', payload: { sessionId?: unknown }) => {
+  const resolves = resolveAgent.mock.calls.length
+  const http = await h.endpointResponse(operation, payload)
+  const rpc = await h.endpointResponse(operation, { type: 'client-request', rpcId: `${operation}-1`, method: `auto-model-routing.${operation}`, payload })
+  if (operation === 'childRouting') expect(resolveAgent).toHaveBeenCalledTimes(resolves)
+  return [{ status: http.status, body: await http.json() }, await rpc.json()]
+ }
+ const signal = new AbortController().signal
+ const created = vi.fn()
+ const stateBytes = (id: string) => readFileSync(join(h.home, 'state/auto-model-routing/sessions', `${createHash('sha256').update(id).digest('hex')}.json`))
+ let live: unknown, liveRouting: unknown, childId: SessionId, childState: Buffer, parentState: Buffer, record: Buffer, marker: Buffer
+ try {
+  await started
+  const child = h.liveChild()!
+  childId = child.id
+  expect(h.store.get(childId)).toMatchObject({ status: 'applied' })
+  h.modes.set(childId, { mode: 'AUTO', previous: 'complex' })
+  childState = stateBytes(childId)
+  parentState = stateBytes(h.parent.id)
+  record = readFileSync(childFile(h.home, childId))
+  marker = readFileSync(`${childFile(h.home, childId)}.bound`)
+  h.ctx.on('agent/created', ({ agent }) => { created(agent.id); return undefined })
+  expect(await h.ctx.sessionController.resolveAgent(childId)).toMatchObject({ error: { code: 'session/agent-busy' } })
+  expect((await h.ctx.sessionController.list({}, signal)).items).toContainEqual(expect.objectContaining({ sessionId: childId, parentSessionId: h.parent.id, origin: 'subagent', agentAvailable: true }))
+  live = await readBoth('state', { sessionId: childId })
+  liveRouting = await readBoth('childRouting', { sessionId: childId })
+ } finally { release() }
+ expect((await invocation).isError).not.toBe(true)
+ await h.settle()
+ await h.ctx.subagents.drainDescendants([h.parent])
+ expect(h.ctx.agents.get(childId)).toBeUndefined()
+ expect(h.ctx.sessions.get(childId)).toBeUndefined()
+ expect(await h.ctx.sessionController.resolveAgent(childId)).toMatchObject({ error: { code: 'session/agent-busy' } })
+ expect((await h.ctx.sessionController.list({}, signal)).items).toContainEqual(expect.objectContaining({ sessionId: childId, parentSessionId: h.parent.id, origin: 'subagent', agentAvailable: false }))
+ const finished = await readBoth('state', { sessionId: childId })
+ const finishedRouting = await readBoth('childRouting', { sessionId: childId })
+ const orphan = SessionId('stale-auto-record-only')
+ const decision = h.store.get(childId)!
+ h.store.create({ ...decision, childId: orphan })
+ h.store.create({ ...decision, childId: h.parent.id })
+ const rejected = { status: 404, body: { error: 'unknown ordinary session' } }
+ const rpcRejected = expect.objectContaining({ result: expect.objectContaining({ ok: false }) })
+ expect(await readBoth('state', { sessionId: orphan })).toEqual([rejected, rpcRejected])
+ const routingRejected = (status: number, message: string) => [
+  { status, body: { error: message } },
+  { type: 'server-response', rpcId: 'childRouting-1', result: { ok: false, error: { code: 'invalid-request', message, details: { issues: [] } } } },
+ ]
+ const unknownChild = routingRejected(404, 'unknown child session')
+ for (const payload of [{}, { sessionId: '' }, { sessionId: 42 }]) {
+  expect(await readBoth('childRouting', payload)).toEqual(routingRejected(400, 'invalid request'))
+ }
+ for (const sessionId of [orphan, h.parent.id, 'missing-child']) {
+  expect(await readBoth('childRouting', { sessionId })).toEqual(unknownChild)
+ }
+ const list = vi.spyOn(h.ctx.sessionController, 'list').mockRejectedValue(new Error('list unavailable'))
+ expect(await readBoth('childRouting', { sessionId: childId })).toEqual(unknownChild)
+ expect(list.mock.calls).toEqual([[{}, expect.any(AbortSignal)], [{}, expect.any(AbortSignal)]])
+ list.mockRestore()
+ h.allows.mockImplementation(({ id }) => id !== childId)
+ expect(await readBoth('state', { sessionId: childId })).toEqual([rejected, rpcRejected])
+ expect(await readBoth('childRouting', { sessionId: childId })).toEqual(unknownChild)
+ const nonOwner = h.ctx.connection.createPeer({ principal: { kind: 'synthetic-guest' } as never })
+ expect((await h.endpointResponse('state', { sessionId: childId }, nonOwner)).status).toBe(403)
+ expect((await h.endpointResponse('setMode', { sessionId: childId, mode: 'MANUAL' })).status).toBe(404)
+ expect(h.ctx.agents.get(childId)).toBeUndefined()
+ expect(h.ctx.sessions.get(childId)).toBeUndefined()
+ expect(created).not.toHaveBeenCalled()
+ expect(h.calls).toHaveLength(1)
+ expect(h.jev.bodies).toHaveLength(1)
+ expect(h.selections).toEqual([])
+ expect(h.defaults).toEqual([])
+ expect(stateBytes(childId)).toEqual(childState)
+ expect(stateBytes(h.parent.id)).toEqual(parentState)
+ expect(readFileSync(childFile(h.home, childId))).toEqual(record)
+ expect(readFileSync(`${childFile(h.home, childId)}.bound`)).toEqual(marker)
+ const value = { applicable: false }
+ const expected = [{ status: 200, body: value }, { type: 'server-response', rpcId: 'state-1', result: { ok: true, value } }]
+ expect(live).toEqual(expected)
+ expect(finished).toEqual(expected)
+ const routing = { ...decision, scopeNote: SCOPE_NOTE }
+ const expectedRouting = [{ status: 200, body: routing }, { type: 'server-response', rpcId: 'childRouting-1', result: { ok: true, value: routing } }]
+ expect(liveRouting).toEqual(expectedRouting)
+ expect(finishedRouting).toEqual(expectedRouting)
+})
+it('returns unsupported through HTTP and RPC for a visible official subagent without a decision record', async () => {
+ const h = await harness(false, false, 'claude', false, {}, undefined, { real: true, officialReads: true })
+ const child = await h.ctx.agents.create({ sessionId: SessionId('visible-unmanaged-child'), meta: { origin: 'subagent', parentSession: h.parent.id }, agentOptions: { provider: 'claude', model: 'claude-opus-5-5' } })
+ h.handles.push(child)
+ const sessionId = child.agent.id
+ expect((await h.ctx.sessionController.list({}, new AbortController().signal)).items).toContainEqual(expect.objectContaining({ sessionId, origin: 'subagent' }))
+ expect(h.store.get(sessionId)).toBeUndefined()
+ const http = await h.endpointResponse('childRouting', { sessionId })
+ const rpc = await h.endpointResponse('childRouting', { type: 'client-request', rpcId: 'unmanaged', method: 'auto-model-routing.childRouting', payload: { sessionId } })
+ const value = { status: 'unsupported', reason: '没有已绑定的子任务决策' }
+ expect(http.status).toBe(200)
+ expect(await http.json()).toEqual(value)
+ expect(await rpc.json()).toEqual({ type: 'server-response', rpcId: 'unmanaged', result: { ok: true, value } })
+ expect(h.store.get(sessionId)).toBeUndefined()
+ expect(h.store.wasBound(sessionId)).toBe(false)
+})
 const turnEnd = (agent: { session: { snapshotEvents(): readonly { type: string; data: unknown }[] } }) => (agent.session.snapshotEvents().filter(e => e.type === 'turn/end').at(-1)?.data as { reason: { kind: string; error?: { message: string } } } | undefined)?.reason
 /** Counts `agent.model.select` calls on every managed child and whether each ran inside that child's `agent/created`. */
 function watchChildSelect(h: RealHarness) {

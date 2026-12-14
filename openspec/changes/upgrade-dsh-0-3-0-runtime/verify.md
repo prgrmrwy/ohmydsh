@@ -109,6 +109,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 实测主会话首步需同步官方选择和本步选择。子路由按 `allowedRoutes()` 读取实时许可，目录加载期间撤权生效。已有记录在每次请求及重试前核对目录、实时授权、上限及历史父快照。冷态直接父许可允许时原路由到达适配器，拒绝、无法打开、无法读取时无新增模型请求，原记录及绑定标记不变。
 - 官方 base、web-app 加载 Magpie 0.8.0、AUTO 0.8.0，每个客户端一个入口。全新独立 HOME，随机回环端口，合成模型网关与本地模拟判断服务。设置页保存并刷新后保留 2500 ms，连接测试成功。MANUAL 首轮 high 无判断，切 AUTO 后同一 `codex/gpt-6.1-sol` 在首步按 lower 发送 low，面板显示 applied。切回 MANUAL 后继续使用 low，不再触发判断。三轮回复均可见，Host 正常退出。验证限于本地服务。
 
+- 扩展 Web 验证中，切到不支持的模型锁定 MANUAL，切回后解锁且保持 MANUAL。官方 `subagent` 首请求实际从 `codex/gpt-6.1-sol` 路由到同 provider 的 `codex/gpt-6-luna`、high，记录与网关一致。原 `state` 在请求进行中和响应后均返回 404。0.3 普通解析对两者返回 `session/agent-busy`，修复后只在此错误下通过官方可见会话列表确认精确 ID 与子会话来源，浏览器两次均收到 200 及 `{applicable:false}`。旧版缺同项实测，无法判定问题的引入版本。另测 `childRouting`，修前查询父会话和不存在的 ID 均得到 200 `unsupported`。改为先核验官方列表中可见的子会话，再读决策。重建后用同一 Web 探针复验，父会话和未知 ID 均为 404，真实子会话在请求中和响应后均返回 200 `applied`，含 `scopeNote` 且 `actual` 与网关一致。包内 345 项测试通过，HTTP 和 RPC 另覆盖权限拒绝、旧记录残留、列表读取失败以及可见但未绑定的子会话。
+
 ## Collab 单包与官方组合（3.6）
 
 - Node 24.22.3、DSH 0.3.0-rc.1。`DSH_COLLAB_DEPENDENCY_ROOT` 指向隔离的官方 CLI 安装目录。在 `packages/dsh-collab` 运行 `npm run typecheck`、`npm run build`、`npm test`（191 项单测、2 项制品测试）、`npm run test:components`（组件 6 项、控制器 20 项）及 `node test/official-composition.mjs` 均通过。首次把临时根放进 ESM 工作树时，无扩展名的模拟安装器被当作 ESM。独立系统临时目录复验通过，测试为该临时根显式设置了 CommonJS。
