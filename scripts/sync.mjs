@@ -1287,6 +1287,7 @@ async function syncPackages(manifest, items, names) {
   // Local file dependencies are copied into the profile rather than symlinked.
   // Build from source before any remove/reinstall, then compare only publishable
   // bytes. Build-input and install-content identities are deliberately separate.
+  const independentPackages = []
   const previousLocalHashes = state.localPackageHashes ?? {}
   const previousBuildInputs = state.localPackageBuildInputs ?? {}
   // What the last successful build actually PRODUCED: `{ input, output }` per
@@ -1621,11 +1622,7 @@ async function syncPackages(manifest, items, names) {
     }
     if (installed && item.source === 'local') {
       const resources = readJson(path.join(localDir, 'package.json'))?.ohmydsh?.independentFiles
-      if (resources !== undefined) {
-        const { materializeIndependentPackageFiles } = await import('./lib/independent-package-files.mjs')
-        const copied = await materializeIndependentPackageFiles(localDir, path.join(PROFILE_DIR, 'node_modules', ...name.split('/')), resources)
-        if (copied.length) change(`materialize independent resources for ${name}: ${copied.length} files`)
-      }
+      if (resources !== undefined) independentPackages.push({ localDir, name, resources })
     }
     if (installed && localHash !== undefined && buildInputHash !== undefined) {
       nextLocalHashes[name] = localHash
@@ -1633,6 +1630,12 @@ async function syncPackages(manifest, items, names) {
       Object.assign(nextCompatHashes, compatHashes)
       nextManagedCompat[name] = compatEntries.map(entry => entry.name)
     }
+  }
+  // Later pnpm transactions can re-link an earlier package, even when it was up to date.
+  for (const { localDir, name, resources } of independentPackages) {
+    const { materializeIndependentPackageFiles } = await import('./lib/independent-package-files.mjs')
+    const copied = await materializeIndependentPackageFiles(localDir, path.join(PROFILE_DIR, 'node_modules', ...name.split('/')), resources)
+    if (copied.length) change(`materialize independent resources for ${name}: ${copied.length} files`)
   }
   state.localPackageHashes = nextLocalHashes
   state.localPackageBuildInputs = nextBuildInputs

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile, stat, realpath } from 'node:fs/promises'
+import { appendFile, chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile, stat, realpath } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
@@ -101,6 +101,14 @@ if [[ "$action" == add && "$value" == file:* ]]; then
       ${independent ? 'ln' : 'cp'} "$f" "$profile/node_modules/$name/$f"
     fi
   done)
+  # A later profile install can re-link unchanged file dependencies.
+  if [[ "$name" == dsh-later ]]; then
+    target="$profile/node_modules/dsh-local-demo/lib/index.js"
+    if [[ ! "${source}/lib/index.js" -ef "$target" ]]; then
+      ln -f "${source}/lib/index.js" "$target"
+    fi
+    printf 'relinked-demo\\n' >> "$actions"
+  fi
   if [[ -e "$src/.sync-corrupt" ]]; then
     echo 'export const value = "TAMPERED with"' >> "$profile/node_modules/$name/lib/index.js"
   fi
@@ -147,6 +155,37 @@ test('declared independent files survive hardlink install and second sync is a n
   assert.equal(second.status, 0, second.stderr + second.stdout)
   assert.doesNotMatch(second.stdout, /materialize independent resources/)
   assert.equal((await stat(deployed)).mtimeMs, after.mtimeMs)
+})
+
+test('a later install cannot leave an up-to-date package sharing its independent files', async () => {
+  const fx = await fixture({ build: false, independent: true })
+  const initial = fx.run()
+  assert.equal(initial.status, 0, initial.stderr + initial.stdout)
+  const later = path.join(fx.root, 'repo/packages/later')
+  await mkdir(later)
+  await writeFile(path.join(later, 'package.json'), JSON.stringify({ name: 'dsh-later', version: '1.0.0' }))
+  await appendFile(path.join(fx.root, 'repo/dsh.yaml'), `  - id: later
+    type: package
+    source: local
+    version: 1.0.0
+    enabled: true
+`)
+  const first = fx.run()
+  assert.equal(first.status, 0, first.stderr + first.stdout)
+  assert.match(await actionLog(fx.actions), /relinked-demo/)
+  assert.match(first.stdout, /dsh-local-demo@1.0.0 up-to-date/)
+  const source = path.join(fx.source, 'lib/index.js')
+  const deployed = deployedIndex(fx.profile)
+  const before = await stat(deployed)
+  assert.equal(before.nlink, 1)
+  assert.equal((await stat(source)).nlink, 1)
+  assert.notEqual(before.ino, (await stat(source)).ino)
+  assert.deepEqual(await readFile(deployed), await readFile(source))
+  assert.equal(first.stdout.match(/materialize independent resources/g)?.length, 1)
+  const second = fx.run()
+  assert.equal(second.status, 0, second.stderr + second.stdout)
+  assert.match(second.stdout, /no changes/)
+  assert.equal((await stat(deployed)).ino, before.ino)
 })
 
 test('content drift with stale deployed subtree forces atomic refresh (pnpm merge semantics)', async () => {
