@@ -63,6 +63,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [dshHome, media],
     })
     const execute = (name: string, args: unknown) => runTool(ctx!, {
@@ -73,14 +74,14 @@ describe('Locus canonical project-read guard', () => {
       signal: new AbortController().signal,
     })
 
-    expect((await execute('read', { file_path: 'ok.txt' })).isError).toBe(false)
+    expect((await execute('read', { file_path: join(workspace, 'ok.txt') })).isError).toBe(false)
     expect((await execute('glob', { pattern: '*', path: workspace })).isError).toBe(false)
     expect(bodies).toBe(2)
     for (const [name, args] of [
       ['glob', { pattern: '*', path: media }],
       ['read', { file_path: join(media, 'secret.png') }],
       ['read', { file_path: dshHome }],
-      ['read', { file_path: 'escape' }],
+      ['read', { file_path: join(workspace, 'escape') }],
       ['grep', { pattern: 'x' }],
       ['read_image', { file_path: join(workspace, 'missing.png') }],
     ] as const) expect((await execute(name, args)).isError, name).toBe(true)
@@ -150,6 +151,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [dshHome],
     })
 
@@ -200,6 +202,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [dshHome],
     })
     const execute = (name: string, args: unknown) => runTool(ctx!, {
@@ -224,7 +227,7 @@ describe('Locus canonical project-read guard', () => {
     await scope.dispose()
   })
 
-  it('authorizes an omitted grep/glob path as the exact Session cwd the tool would search', async () => {
+  it('requires a physical absolute path when the runtime supplies no cwd proof', async () => {
     const base = await mkdtemp(join(tmpdir(), 'locus-read-default-'))
     roots.push(base)
     const workspace = join(base, 'project')
@@ -240,15 +243,15 @@ describe('Locus canonical project-read guard', () => {
     const { createScope } = await import(pathToFileURL(requireFromTools.resolve('@deepseek-ai/dsh-scope')).href) as {
       createScope(ctx: Context, key: Agent): { ctx: Context; dispose(): Promise<void> }
     }
-    // The live runtime Agent carries its Session; fs-search defaults to its cwd.
-    const withCwd = (cwd: string) =>
-      ({ id: 'default-path-child' as SessionId, session: { header: { cwd } } }) as unknown as Agent
-    const agent = withCwd(workspace)
+    // Even a plausible header/get/ensure does not prove the runtime has the access seam.
+    ctx.provide('workingDirectory', { get: () => workspace, ensure: async () => workspace } as never)
+    const agent = { id: 'default-path-child' as SessionId, session: { header: { cwd: workspace } } } as unknown as Agent
     const scope = createScope(ctx, agent)
     installLocusProjectReadGuard(scope.ctx, {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [dshHome],
     })
     const execute = (caller: Agent, name: string, args: unknown) => runTool(ctx!, {
@@ -259,13 +262,13 @@ describe('Locus canonical project-read guard', () => {
       signal: new AbortController().signal,
     })
 
-    expect((await execute(agent, 'grep', { pattern: 'x' })).isError).toBe(false)
-    expect((await execute(agent, 'glob', { pattern: '*' })).isError).toBe(false)
-    expect(bodies).toBe(2)
-    // An explicitly empty path and a read without file_path stay refused.
+    expect((await execute(agent, 'grep', { pattern: 'x', path: workspace })).isError).toBe(false)
+    expect((await execute(agent, 'grep', { pattern: 'x' })).isError).toBe(true)
+    expect((await execute(agent, 'glob', { pattern: '*', path: '.' })).isError).toBe(true)
+    expect((await execute(agent, 'glob', { pattern: '*' })).isError).toBe(true)
     expect((await execute(agent, 'grep', { pattern: 'x', path: '' })).isError).toBe(true)
     expect((await execute(agent, 'read', {})).isError).toBe(true)
-    expect(bodies).toBe(2)
+    expect(bodies).toBe(1)
     await scope.dispose()
   })
 
@@ -292,6 +295,7 @@ describe('Locus canonical project-read guard', () => {
         childCwd: workspace,
         parentCwd: workspace,
         workspaceRoot: workspace,
+        projectRoot: workspace,
         deniedRoots: [dshHome],
       })
       for (const name of ['grep', 'glob']) {
@@ -344,6 +348,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots,
     })
     const execute = (name: string, args: unknown) => runTool(ctx!, {
@@ -378,6 +383,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: project,
       parentCwd: base,
       workspaceRoot: project,
+      projectRoot: project,
       deniedRoots: [denied],
     })).toThrow('do not agree')
   })
@@ -393,6 +399,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: base,
       parentCwd: base,
       workspaceRoot: base,
+      projectRoot: base,
       deniedRoots: [denied],
     })).toThrow('overlaps or contains')
   })
@@ -419,6 +426,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: locusDeniedRoots(paths),
     })).not.toThrow()
     // The store appearing later is still refused: it lives under the denied DSH home.
@@ -450,6 +458,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: locusDeniedRoots(paths),
     })).toThrow('not physically covered')
   })
@@ -467,6 +476,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [denied, join(denied, 'escape', 'not-yet')],
     })).toThrow('not physically covered')
   })
@@ -482,6 +492,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: workspace,
       parentCwd: workspace,
       workspaceRoot: workspace,
+      projectRoot: workspace,
       deniedRoots: [join(base, 'independent-missing-root')],
     })).toThrow()
   })
@@ -495,6 +506,7 @@ describe('Locus canonical project-read guard', () => {
       childCwd: join(base, 'missing'),
       parentCwd: base,
       workspaceRoot: base,
+      projectRoot: base,
       deniedRoots: [],
     })).toThrow()
   })

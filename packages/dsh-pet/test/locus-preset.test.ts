@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import nodePath from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import {
   attestLocusComposition,
@@ -50,7 +52,7 @@ async function readPresetRows(presetId: string): Promise<PresetRow[]> {
 
 /** Which model-facing tool names each mounted preset row contributes. */
 const ROW_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  'tool-fs': ['read', 'read_image', 'write', 'edit'],
+  'tool-fs': ['read', 'read_image', 'write', 'edit', 'apply_patch'],
   'tool-fs-search': ['glob', 'grep'],
   'tool-web': ['web_search'],
   'tool-bash': ['bash'],
@@ -62,14 +64,20 @@ function withoutComments(text: string): string {
   return text.split('\n').filter(line => line.trim() !== '' && !line.trim().startsWith('#')).join('\n')
 }
 
-/** `tool-fs` registers each of its tools unless its row switches that tool off. */
-const FS_TOOL_FLAGS: Readonly<Record<string, string>> = { read: 'read', read_image: 'readImage', write: 'write', edit: 'edit' }
+const FS_TOOL_FLAGS: Readonly<Record<string, string>> = {
+  read: 'read', read_image: 'readImage', write: 'write', edit: 'edit', apply_patch: 'applyPatch',
+}
 
 function mountedToolNames(rows: readonly PresetRow[]): string[] {
   return rows.filter(row => !row.disabled).flatMap(row => {
     const names = ROW_TOOLS[row.id] ?? []
     if (row.id !== 'tool-fs') return names
-    return names.filter(name => !new RegExp(`^\\s+${FS_TOOL_FLAGS[name]}:\\s*false\\s*$`, 'm').test(row.text))
+    return names.filter(name => {
+      const enabled = /^\s+applyPatch:\s*(true|false)\s*$/m.exec(row.text)?.[1]
+      if (name === 'apply_patch' && enabled !== undefined) return enabled === 'true'
+      const flag = name === 'apply_patch' ? 'edit' : FS_TOOL_FLAGS[name]
+      return !new RegExp(`^\\s+${flag}:\\s*false\\s*$`, 'm').test(row.text)
+    })
   })
 }
 
@@ -123,6 +131,37 @@ describe('locus-base 不含委派', () => {
     const version = (await readFile(nodePath.join(REPO, 'presets', LOCUS_BASE_PRESET, 'VERSION'), 'utf8')).trim()
     expect(manifest).toContain(`- id: locus-base\n    type: preset\n    version: ${version}`)
   })
+})
+
+const officialPackage = process.env.DSH_PET_TOOLS_OFFICIAL_PACKAGE
+
+it.skipIf(officialPackage === undefined)('keeps the executor interrupt contract on the official subagent control plugin', async () => {
+  const resolver = createRequire(officialPackage!)
+  const control = await import(pathToFileURL(resolver.resolve('@deepseek-ai/dsh-tool-subagent-control')).href)
+  const rows = await readPresetRows('dsh-pet-executor')
+  const row = rows.find(row => row.id === 'tool-subagent-control')
+  expect(row?.text).toMatch(/^\s+interrupt: true$/m)
+  const tools = new Map<string, { name: string; execute: (args: unknown, exec: unknown) => Promise<unknown> }>()
+  const caller = { id: 'executor' }
+  const subagents = { resolveName: vi.fn(async () => 'child-session'), interrupt: vi.fn() }
+  const ctx = {
+    tools: { register: (tool: { name: string; execute: (args: unknown, exec: unknown) => Promise<unknown> }) => tools.set(tool.name, tool) },
+    effect: () => undefined,
+    systemPrompt: { getContextOrder: () => 0, context: () => undefined },
+    subagents,
+  }
+  const enabled = /^\s+interrupt: true$/m.test(row!.text)
+  control.apply(ctx, control.Config({ interrupt: enabled }))
+  expect([...tools.keys()].sort()).toEqual(['interrupt_agent', 'list_agents', 'send_message', 'wait_agent'])
+  const signal = AbortSignal.timeout(5_000)
+  await expect(tools.get('interrupt_agent')!.execute({ agent: 'child-name' }, { agent: caller, signal }))
+    .resolves.toEqual({ accepted: true })
+  expect(subagents.resolveName).toHaveBeenCalledWith(caller, 'child-name', signal)
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-session', { kind: 'ancestor', agent: caller })
+
+  tools.clear()
+  control.apply(ctx, control.Config({ interrupt: false }))
+  expect([...tools.keys()].sort()).toEqual(['list_agents', 'send_message', 'wait_agent'])
 })
 
 describe('locus-child 以声明式 preset 表达子会话工具上限', () => {

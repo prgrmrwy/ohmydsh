@@ -136,6 +136,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 - Node 24.22.3，`DSH_TEST_OFFICIAL_RUNTIME="$P/bare" npm exec -w packages/worktree-session -- vitest run test/tool-dispatch.integration.test.ts test/guard.test.ts test/agent-loop-context.test.ts --reporter=verbose` 通过 28/28。新建临时 Git 仓库及工作树，写入并恢复绑定，再用 `rememberBind` 安装策略，通过官方原生 `tools.execute` 调用。内部绝对路径新增和移动成功；越界源、删除、移动目标、软链接和相对路径均拒绝，比较两侧 Git 状态、差异、工作树列表和分支未见变化。实际 cwd 切换后仍拒绝相对补丁及主仓读取。未绑定会话可进入和退出工作树，绑定会话被拒且 cwd 和事件不变。官方只读沙箱拒绝内部更新，原文件内容保持不变且可读。未设置上述变量的工作区图仅执行新增 5 项中的 3 项，跳过实验工作树工具和只读后端两项。
 
+- `npm exec -w packages/dsh-pet -- vitest run test/locus-{project-read-guard,project-read-cwd,context}.test.ts` 通过 52/52。官方 `read` 证明切换目录后相对读取以实际工作目录为准，执行前再次检查。工具内部发生目录失效回退时，私有文件未产生 `fs/observed`。其余三种工具在这组测试用替身记录是否进入执行体。
+- 另在独立官方 0.3.0-rc.1 装配 `subprocess-local`、`tool-fs-search`（`sampleOverCapGlobResults: false`）与当前项目守卫。创建私有、项目和项目外三个目录，各放同名文件，项目内另建指向外部的链接。经 `tools.execute` 调用真实 `glob` 和 `grep`，三个工作目录分别省略路径、指定项目绝对路径、指定越界链接，18/18 符合预期。只有在项目内才允许省略路径，明确的项目绝对路径始终可读，链接始终拒绝。未覆盖远端执行或真实图片解码。
+
+- `DSH_PET_TOOLS_OFFICIAL_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-pet -- vitest run test/locus-{preset,child-preset-runtime,composition,project-read-guard,project-read-cwd}.test.ts` 通过 66/66。`locus-base` 与 `dsh-pet-executor` 明确关闭 `applyPatch`，`locus-child` 的 `edit: false` 也使它关闭。官方控制插件使用模拟子会话服务，核对执行器保留 `interrupt_agent`、按 `agent` 名称解析并对目标中止，以及配置关闭时工具消失。
+- `npm exec -w packages/dsh-pet -- vitest run test/locus-host-wiring.test.ts -t 'blank session|PTC|locked main|Agent Team|持久绑定读取'` 选中 6 项全过，其余 13 项未选。原生执行拒绝后挂的越权自有工具。模拟空会话预设选择事件，同一作用域切出执行器时解除补丁限制，切回时恢复。官方 PTC 注册表与模拟程序运行器驱动嵌套调用，执行器的自有补丁被拒、执行体零次，允许的读取探针成功。Locus 拒绝 `run_code` 入口。未执行任意用户程序。3.9 仍需复验停机 HTTP 与鉴权类型。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

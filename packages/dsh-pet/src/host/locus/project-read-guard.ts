@@ -1,9 +1,11 @@
 /** Caller-bound physical-path guard for the four Locus project-read tools. */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 
 const PROJECT_READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep'])
 export const LOCUS_PROJECT_READ_DENIAL = 'locus-project-read-outside-confirmed-workspace'
@@ -22,8 +24,8 @@ export const LOCUS_PROJECT_READ_DENIAL = 'locus-project-read-outside-confirmed-w
 export function locusProjectReadDenialReason(allowedRoot: string): string {
   return [
     LOCUS_PROJECT_READ_DENIAL,
-    '拒绝原因：请求的路径不在已确认工作区内，本次未读取任何内容。',
-    `- 允许根：${allowedRoot}`,
+    '拒绝原因：无法确认该请求只读取已授权的项目路径，本次未读取任何内容。',
+    `- 允许根：${allowedRoot}。工作目录无法确认时，请显式提供该根下的绝对路径。`,
     '- 需要其它项目路径时：请所有者核对并确认入口绑定的来源项目；不要改用其它工具、其它路径或未授权根绕过本限制。',
     '- DSH/Pet 私有状态目录始终禁止读取，不能通过确认路径放行。',
   ].join('\n')
@@ -59,19 +61,13 @@ export interface LocusProjectReadGuardInput {
   /** Sandbox-policy workspace root resolved for the exact child Session. */
   readonly workspaceRoot: string
   /** Canonicalized work-project root from the durable entry, never model input. */
-  readonly projectRoot?: string
-  readonly deniedRoots: readonly string[]
-}
-
-interface CanonicalProjectReadPolicy {
-  readonly base: string
-  readonly allowedRoots: readonly string[]
+  readonly projectRoot: string
   readonly deniedRoots: readonly string[]
 }
 
 function canonicalExistingDirectory(path: string): string {
   if (!isAbsolute(path)) throw new Error('project-read root must be absolute')
-  const canonical = realpathSync(path)
+  const canonical = realpathSync.native(path)
   if (!statSync(canonical).isDirectory()) throw new Error('project-read root must be a directory')
   return canonical
 }
@@ -146,102 +142,126 @@ function canonicalDeniedRoots(roots: readonly string[]): string[] {
   return existing
 }
 
-function compilePolicy(input: LocusProjectReadGuardInput): CanonicalProjectReadPolicy {
+function requestedPath(exec: Readonly<ToolExecution>): string | undefined {
+  if (exec.host !== undefined || typeof exec.arguments !== 'object' || exec.arguments === null) return undefined
+  const args = exec.arguments as Record<string, unknown>
+  const search = exec.name === 'glob' || exec.name === 'grep'
+  const value = search ? args['path'] : args['file_path']
+  if (search && value === undefined) return '.'
+  if (typeof value !== 'string' || value.trim() === '') return undefined
+  // Ripgrep treats `-` as stdin. The filesystem tools expand a leading `~`.
+  if (search && value === '-') return undefined
+  if (!search && (/^~(?:$|\/)/u.test(value) || (sep === '\\' && value.startsWith('~\\')))) return undefined
+  if (sep === '\\' && /^(?:[\\/](?![\\/])|[a-z]:(?![\\/]))/iu.test(value)) return undefined
+  return value
+}
+
+interface PathProof {
+  readonly exec: Readonly<ToolExecution>
+  readonly path: string
+  cwd?: string
+  target?: string
+  observedCwd?: string
+}
+
+/** Install the early, final and dispatch checks on the exact child scope. */
+export function installLocusProjectReadGuard(scope: Context, input: LocusProjectReadGuardInput): void {
   const childCwd = canonicalExistingDirectory(input.childCwd)
-  const parentCwd = canonicalExistingDirectory(input.parentCwd)
-  const workspaceRoot = canonicalExistingDirectory(input.workspaceRoot)
-  const deniedRoots = canonicalDeniedRoots(input.deniedRoots)
-  // The child inherits its parent's runtime cwd. The work project is a separate
-  // Host-proven root; neither a broad runtime cwd nor Pet state grants access.
-  if (childCwd !== parentCwd || childCwd !== workspaceRoot) {
+  if (childCwd !== canonicalExistingDirectory(input.parentCwd)
+      || childCwd !== canonicalExistingDirectory(input.workspaceRoot)) {
     throw new Error('child, parent, and sandbox project roots do not agree')
   }
-  const projectRoot = canonicalExistingDirectory(input.projectRoot ?? workspaceRoot)
-  const allowedRoots = [projectRoot]
-  if (deniedRoots.some(denied =>
-    physicallyContained(denied, projectRoot) || physicallyContained(projectRoot, denied))) {
-    throw new Error('confirmed workspace overlaps or contains a denied runtime root')
-  }
-  return { base: childCwd, allowedRoots, deniedRoots }
-}
+  const projectRoot = canonicalExistingDirectory(input.projectRoot)
+  const deniedPaths = [...input.deniedRoots]
+  const deniedRoots = canonicalDeniedRoots(deniedPaths)
+  const overlapsProject = (root: string) => physicallyContained(root, projectRoot) || physicallyContained(projectRoot, root)
+  if (deniedRoots.some(overlapsProject)) throw new Error('confirmed workspace overlaps or contains a denied runtime root')
 
-/** Search tools whose `path` is optional and defaults to the caller Session cwd. */
-const DEFAULT_ROOTED_SEARCH_TOOLS = new Set(['glob', 'grep'])
-
-/**
- * The cwd the search tool itself falls back to when `path` is omitted
- * (`dsh-tool-fs-search`: `exec.agent.session.header.cwd ?? process.cwd()`).
- * Read from the exact execution so the guard authorizes the directory that
- * will actually be searched, not an assumption about it.
- */
-function searchDefaultRoot(exec: Readonly<ToolExecution>): string | undefined {
-  const agent = exec.agent as { readonly session?: { readonly header?: { readonly cwd?: unknown } } } | undefined
-  const cwd = agent?.session?.header?.cwd
-  return typeof cwd === 'string' && cwd.trim() !== '' && isAbsolute(cwd) ? cwd : undefined
-}
-
-function requestedPath(exec: Readonly<ToolExecution>): string | undefined {
-  if (!PROJECT_READ_TOOLS.has(exec.name)) return undefined
-  const args = typeof exec.arguments === 'object' && exec.arguments !== null
-    ? exec.arguments as Record<string, unknown>
-    : undefined
-  const value = exec.name === 'read' || exec.name === 'read_image'
-    ? args?.['file_path']
-    : args?.['path']
-  // An OMITTED search path is not "no path": the tool searches its Session
-  // cwd. Authorize exactly that directory through the same containment check.
-  // Without it the child's natural first `grep` was refused and it had to
-  // rediscover the absolute project root by trial. When the runtime does not
-  // expose the cwd, the tool would fall back to the Host process cwd, so stay
-  // closed. An explicitly empty path remains refused.
-  if (value === undefined && args !== undefined && DEFAULT_ROOTED_SEARCH_TOOLS.has(exec.name)) {
-    return searchDefaultRoot(exec) ?? ''
-  }
-  return typeof value === 'string' && value.trim() !== '' ? value : ''
-}
-
-function denial(policy: CanonicalProjectReadPolicy, exec: Readonly<ToolExecution>): string | undefined {
-  const path = requestedPath(exec)
-  if (path === undefined) return undefined
-  // A denial is model-visible, and the model has to decide what to do next.
-  // The stable code alone left the child retrying paths it could not know were
-  // outside the confirmed workspace, so the reason now carries the allowed root
-  // and the one action that can actually change the boundary — an owner
-  // confirmation. It remains a DENIAL: nothing outside the root is allowed.
-  const reason = () => locusProjectReadDenialReason(policy.allowedRoots[0] ?? policy.base)
-  if (path === '') return reason()
-  let canonical: string
-  try {
-    canonical = realpathSync(isAbsolute(path) ? path : resolve(policy.base, path))
-  } catch {
-    return reason()
-  }
-  if (policy.deniedRoots.some(root => physicallyContained(root, canonical))) return reason()
-  return policy.allowedRoots.some(root => physicallyContained(root, canonical))
-    ? undefined
-    : reason()
-}
-
-/**
- * Install both the extensible early gate and the final monotonic guard on one
- * child scope. Construction canonicalizes every Host-proven root synchronously;
- * an allowed root that is missing, or a denied root that is missing and not
- * proven physically covered by another existing denied root, vetoes Agent
- * publication.
- */
-export function installLocusProjectReadGuard(scope: Context, input: LocusProjectReadGuardInput): void {
-  const policy = compilePolicy(input)
-  const tools = scope.get('tools') as { guard(guard: (exec: Readonly<ToolExecution>) => string | undefined): () => void } | undefined
+  const tools = scope.get('tools')
   if (tools === undefined) throw new Error('locus project-read guard requires tools')
+  const workingDirectory = () => scope.get('workingDirectory') as Pick<WorkingDirectoryService, 'get' | 'ensure'> | undefined
+  const reason = locusProjectReadDenialReason(projectRoot)
+  const proofs = new WeakMap<Readonly<ToolExecution>, PathProof>()
+  const accessing = new AsyncLocalStorage<PathProof>()
+
+  function authorizedTarget(path: string, cwd?: string): string | undefined {
+    try {
+      const absolute = isAbsolute(path)
+      if (!absolute && (cwd === undefined || !physicallyContained(projectRoot, canonicalExistingDirectory(cwd)))) return undefined
+      // Preserve link/.. until the OS resolves it. Reject ambiguous spellings
+      // where a consumer's lexical normalization could select a different target.
+      const requested = absolute ? path : `${cwd}${sep}${path}`
+      const target = realpathSync.native(requested)
+      const normalized = resolve(requested)
+      if (normalized !== requested && realpathSync.native(normalized) !== target) return undefined
+      if (!physicallyContained(projectRoot, target) || deniedRoots.some(root => physicallyContained(root, target))) return undefined
+      // A private root may have been redirected since the guard was installed.
+      return canonicalDeniedRoots(deniedPaths).some(overlapsProject) ? undefined : target
+    } catch {
+      return undefined
+    }
+  }
+
+  function valid(proof: PathProof | undefined): proof is PathProof & { target: string } {
+    if (proof?.target === undefined) return false
+    try {
+      // `get` can invalidate an ensure proof. It cannot produce one.
+      const session = proof.exec.agent?.session
+      const cwd = proof.cwd !== undefined && session !== undefined ? workingDirectory()?.get(session) : undefined
+      return cwd === proof.cwd && authorizedTarget(proof.path, cwd) === proof.target
+    } catch {
+      return false
+    }
+  }
+
+  scope.on('working-directory/access', async ({ agent, path }, next) => {
+    const cwd = await next()
+    const proof = accessing.getStore()
+    if (path === null && proof !== undefined && proof.exec.agent === agent) {
+      if (proof.target === undefined) proof.observedCwd = cwd
+      else if ((proof.cwd !== undefined && proof.cwd !== cwd) || authorizedTarget(proof.path, proof.cwd) !== proof.target) {
+        throw new Error(reason)
+      }
+    }
+    return cwd
+  }, { prepend: true })
+
+  scope.on('tools/pre-execute', async (exec, next) => {
+    if (!PROJECT_READ_TOOLS.has(exec.name)) return next()
+    const path = requestedPath(exec)
+    if (path === undefined) return { kind: 'deny', reason }
+    const proof: PathProof = { exec, path }
+    if (!isAbsolute(path)) {
+      const { agent, signal } = exec
+      if (agent === undefined) return { kind: 'deny', reason }
+      try {
+        const cwd = await accessing.run(proof, () => workingDirectory()?.ensure(agent, signal))
+        // Require the official access event as well as the returned cwd. A runtime
+        // without this seam can only safely authorize explicit absolute paths.
+        if (cwd === undefined || cwd !== proof.observedCwd) return { kind: 'deny', reason }
+        proof.cwd = cwd
+      } catch {
+        return { kind: 'deny', reason }
+      }
+    }
+    const target = authorizedTarget(path, proof.cwd)
+    if (target === undefined) return { kind: 'deny', reason }
+    proof.target = target
+    proofs.set(exec, proof)
+    return next()
+  })
+
   scope.effect(
-    () => tools.guard(exec => denial(policy, exec)),
+    () => tools.guard(exec => PROJECT_READ_TOOLS.has(exec.name) && !valid(proofs.get(exec)) ? reason : undefined),
     'dsh-pet: locus canonical project-read guard',
   )
-  scope.effect(
-    () => scope.on('tools/pre-execute', async (exec, next) => {
-      const reason = denial(policy, exec)
-      return reason === undefined ? next() : { kind: 'deny' as const, reason }
-    }),
-    'dsh-pet: locus canonical project-read pre-execute gate',
-  )
+
+  scope.on('tools/execute', (exec, next) => {
+    if (!PROJECT_READ_TOOLS.has(exec.name)) return next()
+    const proof = proofs.get(exec)
+    if (!valid(proof)) throw new Error(reason)
+    // Each guarded tool calls ensure again in its body. Check the actual result
+    // before returning it to the filesystem or search implementation.
+    return accessing.run(proof, next)
+  })
 }

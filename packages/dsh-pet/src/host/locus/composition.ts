@@ -46,7 +46,6 @@ export const LOCUS_FULL_ACCESS_TOOL_NAMES: readonly string[] = Object.freeze([
   'skill',
 ])
 
-
 /** Delegation/agent-control routes forbidden under every access mode. */
 export const LOCUS_DELEGATION_DENYLIST: readonly string[] = Object.freeze([
   'subagent',
@@ -57,6 +56,8 @@ export const LOCUS_DELEGATION_DENYLIST: readonly string[] = Object.freeze([
   'ralph',
   'send_message',
   'list_agents',
+  'interrupt_agent',
+  'wait_agent',
   'job_output',
   'job_list',
   'job_kill',
@@ -83,6 +84,12 @@ export const LOCUS_CALLER_BOUND_TOOLS: readonly string[] = Object.freeze([
   'pet_locus_track',
   'pet_locus_wait',
 ])
+
+/** Shared by publication readback and the guard on each actual invocation. */
+export function isLocusChildToolAllowed(name: string, mode: LocusAccessModeV20): boolean {
+  return LOCUS_SAFE_TOOL_NAMES.includes(name) || LOCUS_CALLER_BOUND_TOOLS.includes(name) ||
+    (mode === 'danger-full-access' && LOCUS_FULL_ACCESS_TOOL_NAMES.includes(name))
+}
 
 /** Outcome of one composition attestation. */
 export interface LocusCompositionAttestation {
@@ -112,13 +119,8 @@ export function attestLocusComposition(
   mode: LocusAccessModeV20 = 'read-only',
 ): LocusCompositionAttestation {
   if (visible === undefined) return { ok: false, reason: 'unreadable', leaks: [] }
-  const modeTools = mode === 'danger-full-access' ? LOCUS_FULL_ACCESS_TOOL_NAMES : []
-  const allowed = new Set<string>([...LOCUS_SAFE_TOOL_NAMES, ...modeTools, ...LOCUS_CALLER_BOUND_TOOLS])
-  const leaks = [...new Set([...visible].filter(name => !allowed.has(name)))]
+  const leaks = [...new Set(visible.filter(name => !isLocusChildToolAllowed(name, mode)))]
   if (mode === 'danger-full-access' && !visible.includes('bash')) leaks.push('bash (required for danger-full-access)')
-  for (const name of LOCUS_DELEGATION_DENYLIST) {
-    if (visible.includes(name) && !leaks.includes(name)) leaks.push(name)
-  }
   leaks.sort()
   return leaks.length === 0 ? { ok: true, leaks: [] } : { ok: false, reason: 'leaked', leaks }
 }

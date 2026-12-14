@@ -184,19 +184,19 @@ customizations:
     version: 0.1.0
     enabled: true
     brief: Pet 执行会话专用 preset(不加载 skill-filesystem)
-    note: '自研 preset,理由见 packages/dsh-pet/docs/adr/ADR-0001-executor-preset.md。与官方 standard 的唯一差别是移除 skill-filesystem(保留 tool-skill):dsh-skill 的 collectFresh 总会并入 global 层,provider 无法被减去,Pet 允许清单只能靠不加载它来保证。0.2+ 由 sync 渲染为 @deepseek-ai/dsh-agent-preset 声明行(id preset-dsh-pet-executor)。升级复核:官方 standard preset 变化时对照差异。移除:随 dsh-pet 一并 enabled:false。'
+    note: '自研 preset,理由见 packages/dsh-pet/docs/adr/ADR-0001-executor-preset.md。保留 tool-skill，移除 skill-filesystem，避免全局目录绕过 Pet 的 Skill 允许清单。0.3 显式关闭 applyPatch，并保留 interrupt_agent。0.2+ 由 sync 渲染为 @deepseek-ai/dsh-agent-preset 声明行(id preset-dsh-pet-executor)。升级复核:官方 standard preset 变化时对照差异。移除:随 dsh-pet 一并 enabled:false。'
   - id: locus-base
     type: preset
     version: 0.1.0
     enabled: true
-    brief: Locus 主会话与子会话共用的白名单 preset(不含任何委派行)
+    brief: Locus 主会话白名单 preset（关闭 applyPatch，不含委派工具）
     note: '自研白名单 preset,change locus-three-tier-structure。由短清单构建(persona/agent-instructions/shell/fs/fs-search/skill/compaction/web),不含 subagent/workflow/ralph/send_message/agent 控制/job 控制,也不含 plan mode、goal、skill-filesystem:委派行按 agent 安装会落在会话自有层,toolFilter 关不上,只能让它不在上限里。名称中性,与 channel 无关。0.2+ 由 sync 渲染为 @deepseek-ai/dsh-agent-preset 声明行(id preset-locus-base),运行体只接受声明式 preset,缺声明时 Pet 拒绝创建 locus 会话且不改用其它 preset。升级复核:官方 standard preset 的工具行变化时对照差异(新增行不会自动进入)。移除:随 dsh-pet 一并 enabled:false。'
   - id: locus-child
     type: preset
     version: 0.1.0
     enabled: true
     brief: Locus 子会话专用白名单 preset(locus-base 去掉 write/edit,不含任何委派行)
-    note: '自研白名单 preset,change upgrade-dsh-0-2-1-runtime。DSH 0.2.1 删除并静默忽略子代理启动请求的 toolFilter,Locus 子会话的工具上限改由 request.agentPreset 表达:与 locus-base 的唯一差别是 tool-fs 行只读配置(write/edit 不注册)。该选择随子会话持久化(agent-preset/selected),冷恢复重新挂载同一 preset;Pet 另在每次发布时对子会话 scope 重放 allow 收窄(preset 无法隐藏其它插件的全局层工具)并读回工具面核验,偏差即拒绝发布。不含 subagent/workflow/ralph/send_message/agent 控制/job 控制,也不含 plan mode、goal、skill-filesystem。0.2+ 由 sync 渲染为 @deepseek-ai/dsh-agent-preset 声明行(id preset-locus-child),缺声明时 Pet 拒绝创建 locus 会话且不改用其它 preset。升级复核:官方 standard preset 或 dsh-tool-fs 配置变化时对照差异(尤其 write/edit 开关)。移除:随 dsh-pet 一并 enabled:false。'
+    note: '自研白名单 preset,change upgrade-dsh-0-2-1-runtime。DSH 0.2.1 删除并静默忽略子代理启动请求的 toolFilter,Locus 子会话的工具上限改由 request.agentPreset 表达:tool-fs 只读配置不注册 write 和 edit，0.3.0-rc.1 的 applyPatch 默认跟随 edit 关闭。该选择随子会话持久化(agent-preset/selected),冷恢复重新挂载同一 preset;Pet 另在每次发布时对子会话 scope 重放 allow 收窄(preset 无法隐藏其它插件的全局层工具)并读回工具面核验,偏差即拒绝发布。不含 subagent/workflow/ralph/send_message/agent 控制/job 控制,也不含 plan mode、goal、skill-filesystem。0.2+ 由 sync 渲染为 @deepseek-ai/dsh-agent-preset 声明行(id preset-locus-child),缺声明时 Pet 拒绝创建 locus 会话且不改用其它 preset。升级复核:官方 standard preset 或 dsh-tool-fs 配置变化时对照差异(尤其 write/edit 开关)。移除:随 dsh-pet 一并 enabled:false。'
   - id: case-verify
     type: skill
     enabled: true

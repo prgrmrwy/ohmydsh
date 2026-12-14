@@ -8,6 +8,9 @@ import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
+import type { PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
+import { PET_EXECUTOR_PRESET } from '../src/wire.js'
 import { installNativeTools } from './support/native-tools.js'
 import { runTool } from './support/tool-call.js'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
@@ -62,6 +65,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     return {
       id, header: { id, cwd: project, agentPreset: id === 'ordinary' ? 'standard' : LOCUS_BASE_PRESET, ...(parentSession ? { parentSession, origin: 'subagent' } : {}) },
       seq: 0,
+      readonlyView() { return this },
       snapshotEvents: () => events,
       append(type: string, data: unknown) { events.push({ type, data, seq: events.length + 1, time: Date.now() }); this.seq++ },
     }
@@ -76,7 +80,8 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     agents.set(id, agent)
     return agent
   }
-  for (const name of new Set([...LOCUS_SAFE_TOOL_NAMES, ...LOCUS_FULL_ACCESS_TOOL_NAMES, 'write', 'edit', 'apply_patch', ...LOCUS_DELEGATION_DENYLIST, 'collab_status'])) {
+  const delegates = LOCUS_DELEGATION_DENYLIST.filter(name => name !== 'interrupt_agent')
+  for (const name of new Set([...LOCUS_SAFE_TOOL_NAMES, ...LOCUS_FULL_ACCESS_TOOL_NAMES, 'write', 'edit', 'apply_patch', ...delegates, 'collab_status'])) {
     ctx.tools.register(defineTool({
       name, description: 'Host composition probe', parameters: {},
       output: { schema: { type: 'boolean' }, render: () => [] }, execute: async () => true,
@@ -125,7 +130,11 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     },
   })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'test', model: 'test' }) })
-  ctx.provide('agentPresets', { list: async () => [{ id: LOCUS_BASE_PRESET }, { id: LOCUS_CHILD_PRESET }], mount: async () => {} })
+  ctx.provide('agentPresets', {
+    list: async () => [{ id: LOCUS_BASE_PRESET }, { id: LOCUS_CHILD_PRESET }],
+    mount: async () => {},
+    composedPreset: (scope: Context) => [...agents.values()].find(agent => agent.ctx === scope)?.session.header.agentPreset,
+  })
   ctx.provide('llm', { listProviders: () => [{ id: 'test' }] })
   ctx.provide('sessionTitle', { rename: async (_session: unknown, title: string) => ({ title }), get: () => 'Project' })
   ctx.provide('skills', { register: () => () => {}, registerProvider: () => () => {} })
@@ -381,7 +390,7 @@ describe('actual Host three-tier assembly', () => {
     expect(h.ctx.tools.getAll(h.ordinary).map(tool => tool.name)).toEqual(before)
     expect(h.ordinary.session.snapshotEvents()).toEqual([])
     expect(h.ordinary.session.header.agentPreset).toBe('standard')
-    expect(before).toEqual(expect.arrayContaining(['bash', 'write', 'edit', 'apply_patch', ...LOCUS_DELEGATION_DENYLIST]))
+    expect(before).toEqual(expect.arrayContaining(['bash', 'write', 'edit', 'apply_patch', 'wait_agent']))
     expect(before).not.toContain('locus_note')
     expect(before).not.toContain('interrupt_agent')
     h.ctx.tools.register(defineTool({
@@ -408,6 +417,103 @@ describe('actual Host three-tier assembly', () => {
     for (const name of team) expect(await h.execute(h.main, name)).toMatchObject({ isError: true })
     expect(ran).toEqual([])
     expect(await h.execute(h.main, 'collab_status')).not.toMatchObject({ isError: true })
+  })
+
+  it('guards late own registrations and blocks the PTC program entry on a read-only Locus', async () => {
+    const h = await host()
+    await h.ctx.serial(scopeTarget(h.main, h.main), 'agent/created', { agent: h.main, source: 'resume' } as never)
+    await seedNotCreated(h)
+    await admit(h)
+    const child = h.agents.get('child')
+    expect(child.session.snapshotEvents()).toContainEqual(expect.objectContaining({
+      type: 'sandbox/mode', data: { mode: 'read-only' },
+    }))
+    const execute = vi.fn(async () => true)
+    const runtime = { language: 'typescript', run: vi.fn() }
+    for (const agent of [h.main, child]) {
+      for (const name of ['apply_patch', 'enter_worktree', 'pwsh', 'wait_agent']) {
+        agent.ctx.tools.register(defineTool({
+          name, description: 'Late registration probe', parameters: {},
+          output: { schema: { type: 'boolean' }, render: () => [] }, execute,
+        }))
+        expect(await h.execute(agent, name)).toMatchObject({ isError: true })
+      }
+      new PtcToolRegistry(agent.ctx, { name: 'run_code', runtime: runtime as never }).mountRoot()
+      const result = await runTool(h.ctx, {
+        agent, name: 'run_code', callId: `program-${agent.id}` as never,
+        arguments: { code: 'await tools.apply_patch({})', description: 'Check reserved program entry' },
+        signal: AbortSignal.timeout(5_000),
+      })
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).toContain(agent === h.main ? 'Locus 主会话只做协调' : 'Locus 子会话允许的工具范围')
+    }
+    expect(execute).not.toHaveBeenCalled()
+    expect(runtime.run).not.toHaveBeenCalled()
+  })
+
+  it('reapplies the patch restriction when a blank session switches presets on the same scope', async () => {
+    const h = await host()
+    const { session } = h.ordinary
+    const select = (agentPreset: string) => {
+      session.header.agentPreset = agentPreset
+      session.append('agent-preset/selected', { agentPreset })
+      h.ctx.emit('session/event' as never, session, session.snapshotEvents().at(-1))
+    }
+    const visible = () => h.ctx.tools.getAll(h.ordinary).some(tool => tool.name === 'apply_patch')
+    expect(visible()).toBe(true)
+    select(PET_EXECUTOR_PRESET)
+    expect(visible()).toBe(false)
+    select('standard')
+    expect(visible()).toBe(true)
+    select(PET_EXECUTOR_PRESET)
+    expect(visible()).toBe(false)
+  })
+
+  it('filters inherited patches and rejects own patches dispatched through the executor PTC registry', async () => {
+    const h = await host()
+    const executor = h.ordinary
+    executor.session.header.agentPreset = PET_EXECUTOR_PRESET
+    await h.ctx.serial(scopeTarget(executor, executor), 'agent/created', { agent: executor, source: 'resume' } as never)
+    expect(h.ctx.tools.getAll(executor).map(tool => tool.name)).not.toContain('apply_patch')
+    h.ctx.provide('workingDirectory', { ensure: async () => h.project } as never)
+    const patchBody = vi.fn(async () => true)
+    executor.ctx.tools.register(defineTool({
+      name: 'apply_patch', description: 'Own patch probe', parameters: {},
+      output: { schema: { type: 'boolean' }, render: () => [] }, execute: patchBody,
+    }))
+    const nativeResult = await h.execute(executor, 'apply_patch')
+    expect(nativeResult.isError).toBe(true)
+    expect(JSON.stringify(nativeResult.content)).toContain('The Pet executor preset disables apply_patch')
+
+    // Drive the actual PTC dispatcher with a deterministic binding-only runtime.
+    const ptc = new PtcToolRegistry(executor.ctx, {
+      name: 'run_code',
+      runtime: {
+        language: 'typescript',
+        retainsState: false,
+        release: async () => undefined,
+        resolve: (request: PtcRunSpec) => ({ ...request, timeoutMs: null }),
+        async run({ program, bindings }: PtcRunSpec) {
+          try {
+            await bindings![0]!.functions[program]!({})
+            return { output: [] }
+          } catch (error) {
+            return { output: [], error: { kind: 'exception', message: (error as Error).message } }
+          }
+        },
+      } as never,
+    })
+    ptc.mountRoot()
+    expect(ptc.bindings(executor).map(tool => tool.name)).toContain('apply_patch')
+    const run = (code: string) => runTool(h.ctx, {
+      agent: executor, name: 'run_code', callId: `ptc-${code}` as never,
+      arguments: { code, description: 'Invoke test binding' }, signal: AbortSignal.timeout(5_000),
+    })
+    const nested = await run('apply_patch')
+    expect(nested.isError).toBe(true)
+    expect(JSON.stringify(nested.content)).toContain('The Pet executor preset disables apply_patch')
+    expect((await run('read')).isError).toBe(false)
+    expect(patchBody).not.toHaveBeenCalled()
   })
 
   it('Pet 工作区子会话仍按持久绑定读取项目，拒绝 Pet 状态且冷恢复保持', async () => {

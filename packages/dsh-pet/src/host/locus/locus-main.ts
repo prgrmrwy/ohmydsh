@@ -8,8 +8,8 @@
  * true and each is read back, never assumed:
  *
  * - the preset it composes from is the neutral whitelist (checked elsewhere);
- * - a deny-style tool restriction removes `bash`, `write`, `edit` and every
- *   delegation route, and leaves the Host-level `collab_*` tools alone;
+ * - a deny-style tool restriction removes shell, file mutation and delegation
+ *   tools, and leaves the Host-level `collab_*` tools alone;
  * - its approval policy is `never`, so nothing can ever be approved for it;
  * - its sandbox mode is `read-only`.
  *
@@ -23,10 +23,6 @@ import { LOCUS_DELEGATION_DENYLIST } from './composition.js'
 /** Also guard own registrations, including the legacy spawn_teammate name. */
 export const LOCUS_TEAM_TOOLS: readonly string[] = Object.freeze([
   'spawn_teammate',
-  'send_message',
-  'list_agents',
-  'interrupt_agent',
-  'wait_agent',
   'team_task_create',
   'team_task_get',
   'team_task_list',
@@ -36,9 +32,13 @@ export const LOCUS_TEAM_TOOLS: readonly string[] = Object.freeze([
 /** Tools a locus main may never call, whatever the preset or plugins offer. */
 export const LOCUS_MAIN_DENIED_TOOLS: readonly string[] = Object.freeze([...new Set([
   'bash',
+  'pwsh',
   'write',
   'edit',
   'apply_patch',
+  'enter_worktree',
+  'exit_worktree',
+  'create_worktree',
   ...LOCUS_DELEGATION_DENYLIST,
   ...LOCUS_TEAM_TOOLS,
 ])])

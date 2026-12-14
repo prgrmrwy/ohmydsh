@@ -31,8 +31,9 @@ const layers = [this.layers.global, ...this.layers.chainLayers(options.scope)]
 
 ## Decision
 
-新增 `presets/dsh-pet-executor`，从官方 `standard` 复制并**仅移除
-`skill-filesystem`**，Pet 创建 executor 时默认使用它。
+Pet 创建 executor 时默认使用 `presets/dsh-pet-executor`。最初从官方
+`standard` 复制时移除了 `skill-filesystem`。迁移至 DSH 0.3.0-rc.1 时，
+为保留原工具权限，显式设置 `applyPatch: false` 和 `interrupt: true`。
 
 保留 `tool-skill`：executor 仍然需要目录与加载器，只是它看到的目录完全来自
 Pet 的 allowlist provider。
@@ -53,10 +54,8 @@ composition」的结论相反。当时的判断是「仅当出现明确需求时
 - **让 Pet 的 provider 返回「完整目录」信号**：`SkillProvider` 契约里的
   `complete` 只影响缓存，不排除其它层。
 
-**维护成本**：该 preset 是 `standard` 的副本，官方升级 `standard` 时不会自动
-跟随。已加测试断言它与 `standard` 的差异**恰好只有 `skill-filesystem`**，
-一旦官方新增插件而副本未跟进，需要人工同步——这是可见的、有测试兜底的债务，
-优于一个静默失效的安全边界。
+**维护成本**由独立维护 preset 产生。升级时需要人工对照 `standard` 的插件和默认值，
+复核 Skill 来源、文件修改工具与子会话控制权限。官方新增工具不会自动进入该清单。
 
 **用户仍可覆盖**：设置面板的「Agent 预设」允许选择其它 preset。选 `standard`
 会重新引入泄漏；这是用户的显式选择，不是默认行为。

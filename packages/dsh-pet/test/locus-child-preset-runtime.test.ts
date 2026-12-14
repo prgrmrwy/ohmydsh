@@ -31,6 +31,7 @@ import Agents from '@deepseek-ai/dsh-agent'
 import Llm, { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Loop from '@deepseek-ai/dsh-agent-loop'
@@ -223,9 +224,34 @@ describe('Locus child lifecycle and tool ceiling on the official 0.3 runtime', (
     if (adapter.forPrompt(prompt).length < 1) throw new Error(`no model request for ${prompt}`)
   }
 
-  it('the preset files differ only in the tool-fs row, and the child row is read-only', async () => {
-    expect(await presetFsConfig(LOCUS_BASE_PRESET)).toEqual({})
-    expect(await presetFsConfig(LOCUS_CHILD_PRESET)).toEqual({ read: true, readImage: true, write: false, edit: false })
+  it('registers the official default patch tool and suppresses it in Pet preset tool-fs rows', async () => {
+    const w = await world({ hostCeiling: true, tier: () => 'safe' })
+    const cases = [
+      { id: 'default-files', config: {}, expected: ['read', 'read_image', 'write', 'edit', 'apply_patch'] },
+      { id: LOCUS_BASE_PRESET, config: { applyPatch: false }, expected: ['read', 'read_image', 'write', 'edit'] },
+      { id: 'dsh-pet-executor', config: { applyPatch: false }, expected: ['read', 'read_image', 'write', 'edit'] },
+      { id: LOCUS_CHILD_PRESET, config: { read: true, readImage: true, write: false, edit: false }, expected: ['read', 'read_image'] },
+    ]
+    for (const { id, config, expected } of cases) {
+      if (id !== 'default-files') expect(await presetFsConfig(id)).toEqual(config)
+      if (id !== LOCUS_BASE_PRESET && id !== LOCUS_CHILD_PRESET) {
+        await w.ctx.agentPresets.register({ id, plugins: [{ name: 'cordis:locus-fs', config }] })
+      }
+      const handle = await w.ctx.agents.create({
+        sessionId: SessionId(`probe-${id}`),
+        meta: { cwd: w.parent.session.header.cwd, agentPreset: id },
+        agentOptions: { provider: 'fake', model: 'text' },
+        setup: async ctx => { await w.ctx.agentPresets.mount(ctx, id) },
+      })
+      const fileNames = (tools: readonly { name: string }[]) => tools.map(tool => tool.name)
+        .filter(name => cases[0]!.expected.includes(name)).sort()
+      expect(fileNames(w.ctx.tools.getAll(handle.agent))).toEqual([...expected].sort())
+      const ptc = new PtcToolRegistry(handle.agent.ctx, { name: 'run_code' })
+      ptc.mountRoot()
+      expect(w.ctx.tools.getAll(handle.agent).map(tool => tool.name)).toEqual(['run_code'])
+      expect(fileNames(ptc.bindings(handle.agent))).toEqual([...expected].sort())
+      await handle.dispose()
+    }
   })
 
   it('safe tier: the model request carries exactly the old safe set, and survives release + cold resume on the same preset', async () => {

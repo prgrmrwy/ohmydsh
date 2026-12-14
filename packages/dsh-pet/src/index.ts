@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-session-title'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-storage-domain'
-import type { ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME, type ToolExecution, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { reconcileArchives, registerArchiveObserver, type ArchiveSink } from './host/archive.js'
 import { verifyBackendOwnership, verifyDatabaseLocation } from './host/backend.js'
@@ -144,6 +144,7 @@ import { renderLocusDeliveryFor } from './host/locus/context.js'
 import { createLocusHistoryCursor } from './host/locus/history-cursor.js'
 import {
   composeLocusChild,
+  isLocusChildToolAllowed,
   LOCUS_FULL_ACCESS_TOOL_NAMES,
   type LocusCandidateAgent,
   type LocusCompositionPorts,
@@ -789,19 +790,50 @@ async function initialize(
     }
     return typeof preset === 'string' ? preset : undefined
   }
-  const installLocusMainScope = (scope: Context, sessionId: string): void => {
-    if (locusMainScopes.has(scope)) return
-    const tools = scope.get('tools') as {
-      restrict?: (filter: { deny: readonly string[] }) => () => void
-      guard?: (guard: (exec: { name: string }) => string | undefined) => () => void
-    } | undefined
+  const requireScopedToolPolicy = (scope: Context) => {
+    const tools = scope.get('tools')
     if (typeof tools?.restrict !== 'function' || typeof tools.guard !== 'function') {
       throw new PetError('INTERNAL', 'Agent-scoped tools.restrict/guard is unavailable')
     }
-    // 0.3 accepts future inherited names. Own registrations still need the guard.
+    return tools
+  }
+  const executorPatchPolicies = new WeakMap<Context, () => void>()
+  const usesPetExecutorPreset = (scope: Context): boolean =>
+    ctx.agentPresets.composedPreset?.(scope) === PET_EXECUTOR_PRESET
+  const syncExecutorPatchPolicy = (scope: Context): void => {
+    const removePolicy = executorPatchPolicies.get(scope)
+    if (!usesPetExecutorPreset(scope)) {
+      removePolicy?.()
+      executorPatchPolicies.delete(scope)
+      return
+    }
+    if (removePolicy !== undefined) return
+    const tools = requireScopedToolPolicy(scope)
+    const removeRestriction = tools.restrict({ deny: ['apply_patch'] })
+    const removeGuard = tools.guard(({ name }) => name === 'apply_patch' && usesPetExecutorPreset(scope)
+      ? 'The Pet executor preset disables apply_patch'
+      : undefined)
+    executorPatchPolicies.set(scope, () => {
+      removeGuard()
+      removeRestriction()
+    })
+  }
+  // A blank session can change its preset without changing Agent scope.
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'agent-preset/selected') return
+    const agent = ctx.agents.get(session.id)
+    if (agent?.session === session) syncExecutorPatchPolicy(agent.ctx)
+  })
+  const installLocusMainScope = (scope: Context): void => {
+    if (locusMainScopes.has(scope)) return
+    const tools = requireScopedToolPolicy(scope)
     tools.restrict({ deny: LOCUS_MAIN_DENIED_TOOLS })
-    const denied = new Set(LOCUS_MAIN_DENIED_TOOLS)
-    tools.guard(exec => denied.has(exec.name) ? 'Locus 主会话只做协调，不能调用该工具' : undefined)
+    // Restrictions exclude inherited bindings. The reserved PTC entry itself can only be guarded.
+    tools.guard(({ name }) => {
+      if (name === RUN_CODE_NAME || LOCUS_MAIN_DENIED_TOOLS.includes(name)) {
+        return 'Locus 主会话只做协调，不能调用该工具'
+      }
+    })
     registerPetLocusMainTools(scope, locusMainToolsDeps)
     locusMainScopes.add(scope)
   }
@@ -1219,18 +1251,14 @@ async function initialize(
           }),
         })
       },
-      // D8: read-only denies the full-access tools; danger-full-access leaves the
-      // surface unrestricted. Applied on EVERY assembly; there is no live switch
-      // (the child is released before a change, so the next wake re-applies).
+      // Reapply the mode on every assembly. Own registrations added after
+      // publication and PTC dispatches must also pass the exact child ceiling.
       applyAccessMode: (agent, mode) => {
-        const scope = agent.scope as unknown as Context
-        const tools = scope.get('tools') as {
-          restrict?: (restriction: { deny: readonly string[] }) => () => void
-        } | undefined
-        if (typeof tools?.restrict !== 'function') {
-          throw new PetError('INTERNAL', 'Agent-scoped tools.restrict is unavailable')
-        }
+        const tools = requireScopedToolPolicy(agent.scope as unknown as Context)
         if (mode === 'read-only') tools.restrict({ deny: LOCUS_FULL_ACCESS_TOOL_NAMES })
+        tools.guard(({ name }) => isLocusChildToolAllowed(name, mode)
+          ? undefined
+          : '该工具不在当前 Locus 子会话允许的工具范围内')
       },
       // This guard is intentionally a mistake-prevention measure only. Shell
       // scripts, HTTP clients, copied binaries, and alternate spellings remain
@@ -1322,7 +1350,7 @@ async function initialize(
             const session = ctx.sessions.get(sessionId as never)
             const live = ctx.agents.get(sessionId as never)
             if (session === undefined || live === undefined) throw new PetError('INTERNAL', 'Locus main is unavailable')
-            installLocusMainScope(agent.ctx as Context, sessionId)
+            installLocusMainScope(agent.ctx as Context)
             setSandboxMode(session, 'read-only')
             ;(session as { append(type: string, data: unknown): unknown }).append('approval/policy', { policy: 'never' })
             const settings = foldLocusMainSettings(session.snapshotEvents())
@@ -1397,6 +1425,7 @@ async function initialize(
             // then permanently suppress the repair paths that would fix it.
             return undefined
           }
+          syncExecutorPatchPolicy(agent.ctx as Context)
         }
         // Cordis event listeners are observe-only here. Await the scoped
         // installation without allowing an async rejection to escape into the
@@ -1983,7 +2012,7 @@ async function initialize(
         // is composed here and read back by the port before it hands anything
         // out: a locus main that is not provably locked down is never published.
         locusMainLockdown: {
-          restrict: (agentContext, agent) => installLocusMainScope(agentContext, String(agent.id)),
+          restrict: installLocusMainScope,
           // The two settings' only stores are log-only session events; these are
           // exactly what `setSandboxMode` / `setApprovalPolicy` append.
           applyPolicy: session => {
