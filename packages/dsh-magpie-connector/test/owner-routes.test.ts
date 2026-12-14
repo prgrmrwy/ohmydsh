@@ -86,6 +86,10 @@ test('test_owner_routes_04 spec Scenario "可见性与 effort 在归属 route �
   const claude = routeId('claude')
   expect((await host.llm.listModels(claude)).map(m => m.id)).toEqual(['m/a'])
   expect((await host.llm.resolveModelInfo(claude, 'm/a')).reasoning?.defaultEffort).toBe('high')
+  const catalog = await buildModelCatalog(host.llm)
+  expect(catalog.groups).toMatchObject([{ id: claude, models: [{
+    id: 'm/a', reasoning: { defaultEffort: 'high', efforts: [{ id: 'low' }, { id: 'high' }] },
+  }] }])
   const saved = JSON.parse(readFileSync(`${host.home}/plugins/dsh-magpie-connector/settings.json`, 'utf8'))
   expect(saved.visibleModels).toEqual(visibleModels)
 })
@@ -103,7 +107,7 @@ test('test_owner_routes_05 spec Scenario "other 组内保留各自的可见性�
 
 test('test_owner_routes_06 spec Scenario "原版宿主即可看到分组"', async () => {
   const require = createRequire(import.meta.url)
-  expect(readFileSync(require.resolve('@deepseek-ai/dsh-api-session-controller'), 'utf8')).not.toContain('displayGroup')
+  expect(readFileSync(require.resolve('@deepseek-ai/dsh-api-settings-controller'), 'utf8')).not.toContain('displayGroup')
   const { host } = await mount([
     { id: 'claude/claude-opus-5-5', owned_by: 'claude' },
     { id: 'codex/gpt-6.1-sol', owned_by: 'codex' },
@@ -114,4 +118,23 @@ test('test_owner_routes_06 spec Scenario "原版宿主即可看到分组"', asyn
     for (const m of await host.llm.listModels(route)) expect(m).not.toHaveProperty('displayGroup')
     for (const m of await host.llm.listModels(route)) expect(await host.llm.resolveModelInfo(route, m.id)).not.toHaveProperty('displayGroup')
   }
+})
+
+test('catalog excludes only the owner whose model metadata fails to resolve', async () => {
+  const { host } = await mount([
+    { id: 'm/a', owned_by: 'claude' },
+    { id: 'm/b', owned_by: 'codex' },
+  ], {}, 2)
+  const claude = routeId('claude'), codex = routeId('codex')
+  const catalog = await buildModelCatalog({
+    listProviders: () => host.llm.listProviders(),
+    listModels: (provider: string) => host.llm.listModels(provider),
+    resolveModelInfo(provider: string, model: string) {
+      if (provider === claude) throw new Error('metadata unavailable')
+      return host.llm.resolveModelInfo(provider, model)
+    },
+  })
+  expect(catalog.failures).toEqual([{ id: claude, name: 'Magpie (Claude)', message: 'metadata unavailable' }])
+  expect(catalog.groups.map(group => group.id)).toEqual([codex])
+  expect(catalog.routableProviders).toEqual([codex])
 })

@@ -91,6 +91,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 15 个声明宿主范围的包切换到 `>=0.3.0-rc.1 <0.4.0-0`，按 0.x 不兼容升级提高次版本。collab-kernel 与两个 cockpit shim 没有 DSH peer，未改声明。旧锁与新版 Cordis 冲突，在临时目录保留无关锁项、重解宿主相关依赖，再回根目录用 npm 12 生成锁。`npm ci --ignore-scripts`、`npm ls --all` 通过，锁内 115 个 DSH 家族包均为目标版且未嵌套，Zod 仅 4.6.6 一份。
 - 运行体来源、退役兼容环境、包自包含及 peer 等五个根测试文件 30/30。React 19 类型修正后 system-clock、home-network-model-guard 的类型检查和构建通过，测试分别 21/21、96/96。首次完整工作区复查还剩 38 条类型错误，涉及 AUTO、Collab、Host 浏览器、Magpie、Memex 和 Pet。此处仅记录迁移起点，未进行候选组合部署或认定插件兼容。
 
+## Magpie Connector 单包（3.4）
+
+- 2026-12-14 复核 [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 仍为 `440e3ab`，父提交 `7a006a5` 为 0.7.7。PR 和本地运行时源码相同。沿用其宿主范围和 `INVALID_TOOL_ARGUMENTS` 重试预期。按本仓约定保留 0.8.0、Node 与 React 19 要求、Cordis 开发范围及六个 DSH peer 的补充范围。
+- 本地用 `dsh-api-settings-controller` 的 `ModelController.catalog()` 替换旧 Session 接口。PR 自建的测试目录只调用 `listModels`，无法观察 `resolveModelInfo` 返回的推理选项或抛出的异常。使用官方投影验证可见模型的 low/high 档位与默认 high，单个归属方解析失败后仅该组退出目录及可路由列表，其余组仍可用。
+- 按用户要求先做单包验证。Node 24.22.3、DSH 0.3.0-rc.1、模拟网关，`npm -w packages/dsh-magpie-connector run typecheck`、`build`、`test` 均通过，93 个文件 670/670。尚未进行启动器之后的 Web 组合验收，未更改上游或发布。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

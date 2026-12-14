@@ -9,7 +9,8 @@ import { line } from './support/line.js'
 
 test('retry policy matches dsh-plugin-subscriptions: 10 retries, 1s doubling to 60s, 20% jitter, canonical codes', () => {
   expect(RETRY_POLICY).toMatchObject({ mode: 'normal', maxRetries: 10, initialDelayMs: 1000, maxDelayMs: 60_000, jitterRatio: 0.2 })
-  expect([...(RETRY_POLICY as { retryableCodes: readonly string[] }).retryableCodes].sort()).toEqual(['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'])
+  // DSH 0.3 added INVALID_TOOL_ARGUMENTS to DEFAULT_RETRYABLE_CODES; the policy inherits the host list.
+  expect([...(RETRY_POLICY as { retryableCodes: readonly string[] }).retryableCodes].sort()).toEqual(['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'])
   expect(new MagpieAdapter({} as never).providerRetryPolicy()).toBe(RETRY_POLICY)
 })
 
