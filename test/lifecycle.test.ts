@@ -27,7 +27,7 @@ describe('可独立启停与卸载清理', () => {
   async function probe(h: HostHarness, port = 5173) {
     const http = await h.request({ path: proxyPath('p', port, '/') })
     const upgrade = await h.upgrade({ path: `${WS_ROUTE}?fam=p&port=${String(port)}&path=%2Fecho` })
-    const index = h.webServer.renderIndex(INDEX, {})
+    const index = h.webServer.renderIndex(INDEX, h.connection?.browserPeer as Parameters<typeof h.webServer.renderIndex>[1])
     return { http, upgrade, index }
   }
 

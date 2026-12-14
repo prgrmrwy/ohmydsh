@@ -9,8 +9,8 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http'
 import { ROUTE_PREFIX, SERVICES_ROUTE, SW_SCRIPT } from '../contract.js'
 import type { InjectConfig } from '../contract.js'
-import { admitHttp, sendError } from './gate.js'
-import type { BrowserFence } from './gate.js'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { sendError } from './gate.js'
 import { buildUpstreamHeaders, cookiePrefix, rewriteSetCookie } from './headers.js'
 import { classifyLocation, externalRedirectNotice, stripFrameAncestors } from './redirect.js'
 import { addNonceToCsp } from './csp.js'
@@ -24,7 +24,6 @@ import type { ProxyTarget } from './target.js'
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 
 export interface ProxyDeps {
-  fence: BrowserFence
   /** Read per request: the Host WebServer's live listening port. */
   webServerPort(): number | undefined
   /** Text of the plugin Service Worker script. */
@@ -75,9 +74,17 @@ function decoderFor(encoding: string | undefined): Transform | null | undefined 
   return undefined
 }
 
-export function createHttpHandler(deps: ProxyDeps): (req: IncomingMessage, res: ServerResponse) => void {
-  return (req, res) => {
-    if (!admitHttp(deps.fence, req, res)) return
+export function createHttpHandler(deps: ProxyDeps): WebRoute['handler'] {
+  return (req, res, peer) => {
+    if (peer === undefined) {
+      sendError(res, 503)
+      return
+    }
+    const site = req.headers['sec-fetch-site']
+    if (peer.principal.kind !== 'owner' || (site !== 'same-origin' && site !== 'none')) {
+      sendError(res, 403)
+      return
+    }
     const rawUrl = req.url ?? '/'
     const pathname = rawUrl.split(/[?#]/, 1)[0] ?? ''
     if (pathname === SW_SCRIPT) {

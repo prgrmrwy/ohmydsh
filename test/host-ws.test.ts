@@ -4,7 +4,7 @@ import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 import { WS_ROUTE, namePrefix } from '../src/contract.js'
-import { positiveControl } from './support/host-harness.js'
+import { positiveControl, settle } from './support/host-harness.js'
 import type { UpgradeOutcome } from './support/host-harness.js'
 import { startProxyFixture, waitFor } from './support/proxy-fixture.js'
 import type { ProxyFixture } from './support/proxy-fixture.js'
@@ -45,16 +45,67 @@ describe('WebSocket 代理 (Host 侧)', () => {
     const path = wsPath('p', f.upstream.port, '/echo')
     // Valid session cookie but Origin is another loopback port while Host is the DSH authority.
     const crossPort = await f.harness.upgrade({ path, headers: { cookie: f.cookie, origin: 'http://127.0.0.1:9999' } })
-    refused(crossPort)
+    expect(crossPort).toMatchObject({ kind: 'response', status: 403 })
+    for (const origin of ['null', 'ftp://127.0.0.1', `http://localhost:${String(f.harness.port)}`]) {
+      expect(await f.harness.upgrade({ path, headers: { cookie: f.cookie, origin } })).toMatchObject({ kind: 'response', status: 403 })
+    }
+    expect(await f.harness.upgrade({ path, headers: { origin: f.harness.origin } })).toMatchObject({ kind: 'response', status: 401 })
     expect(f.upstream.connections).toBe(0)
     // Positive control: the very same request with the matching Origin is upgraded and reaches the upstream.
     const ok = await f.harness.upgrade({ path, headers: { cookie: f.cookie, origin: f.harness.origin } })
     expect(ok.kind).toBe('upgraded')
     if (ok.kind === 'upgraded') ok.socket.destroy()
     expect(f.upstream.connections).toBe(1)
-    // No session at all is refused too.
-    refused(await f.harness.upgrade({ path, headers: { origin: f.harness.origin } }))
+    // The same authenticated request fails closed when the live Host port becomes unavailable.
+    Object.defineProperty(f.harness.webServer, 'port', { get: () => undefined, configurable: true })
+    expect(await f.harness.upgrade({ path, headers: { cookie: f.cookie, origin: f.harness.origin } })).toMatchObject({ kind: 'response', status: 503 })
     expect(f.upstream.connections).toBe(1)
+  })
+
+  it.skipIf(process.env.DSHLS_RUNTIME_DIR === undefined)('closes both sides of an established WebSocket when official Token revokes the browser login', async () => {
+    const upstreamClosed: { at?: number } = {}
+    f = await startProxyFixture(undefined, { upstream: { onUpgrade: echoUpgrade([], upstreamClosed) } })
+    // Capture the logout provider at the Device Hub boundary. The real Token plugin owns the Cookie, ledger and Peer.
+    let revokeDevice: ((id: string) => Promise<{ state: string }>) | undefined
+    let deviceId: string | undefined
+    f.harness.ctx.provide('deviceHub', {
+      observeLifecycle: () => () => {},
+      registerLogoutProvider(_issuer: string, provider: { revokeDevice: NonNullable<typeof revokeDevice> }) {
+        revokeDevice = provider.revokeDevice
+        return () => {}
+      },
+      bindLogin(_peer: unknown, login: { id: string }) { deviceId = login.id },
+    })
+    await settle()
+
+    const path = wsPath('p', f.upstream.port, '/echo')
+    const headers = { cookie: f.cookie, origin: f.harness.origin }
+    const client = new WebSocket(`ws://${f.harness.authority}${path}`, { origin: headers.origin, headers: { cookie: headers.cookie } })
+    await new Promise<void>((resolve, reject) => {
+      client.once('message', (data) => {
+        if (String(data) === 'hello-from-upstream') resolve()
+        else reject(new Error('expected the upstream greeting'))
+      })
+      client.once('error', reject)
+    })
+    expect(client.readyState).toBe(WebSocket.OPEN)
+    expect(f.upstream.connections).toBe(1)
+    if (revokeDevice === undefined || deviceId === undefined) throw new Error('Token logout provider did not see the admitted login')
+
+    // Token force-closes registered upgrades after 3 s. Observe both ends before that fallback can run.
+    const [result] = await Promise.all([
+      revokeDevice(deviceId),
+      waitFor(() => client.readyState === WebSocket.CLOSED && upstreamClosed.at !== undefined, 1000, 'both sockets to close after logout'),
+    ])
+    expect(result).toEqual({ state: 'revoked' })
+    expect(await f.harness.upgrade({ path, headers })).toMatchObject({ kind: 'response', status: 401 })
+    expect(f.upstream.connections).toBe(1)
+
+    const cookie = await f.harness.login()
+    const fresh = await f.harness.upgrade({ path, headers: { ...headers, cookie } })
+    expect(fresh.kind).toBe('upgraded')
+    if (fresh.kind === 'upgraded') fresh.socket.destroy()
+    expect(f.upstream.connections).toBe(2)
   })
 
   it('spec Scenario "非法 path 被拒绝"', async () => {

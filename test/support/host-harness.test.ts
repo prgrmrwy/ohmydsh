@@ -13,28 +13,21 @@ describe('host-harness smoke', () => {
     harness = undefined
   })
 
-  /** Mount a route fenced by the real `connection.requestRejection`, as the plugin will. */
-  async function mountFencedRoute(): Promise<HostHarness> {
-    const h = await startHostHarness()
-    const connection = h.connection!
+  async function mountFencedRoute(connection = true): Promise<HostHarness> {
+    const h = await startHostHarness({ connection })
     h.webServer.register({
       kind: 'exact',
       path: '/smoke',
-      handler: (req, res) => {
-        const rejection = connection.requestRejection(req)
-        if (rejection !== undefined) {
-          res.writeHead(rejection)
-          res.end()
-          return
-        }
-        res.writeHead(200, { 'content-type': 'text/plain' })
+      auth: 'required',
+      handler: (_req, res, peer) => {
+        res.writeHead(peer?.principal.kind === 'owner' ? 200 : 500, { 'content-type': 'text/plain' })
         res.end('admitted')
       },
     })
     return h
   }
 
-  it('real requestRejection: no cookie → 401, minted cookie → 200', async () => {
+  it('protected WebServer route returns 401 without a cookie and passes an owner Peer with one', async () => {
     harness = await mountFencedRoute()
     const anonymous = await harness.request({ path: '/smoke' })
     expect(anonymous.status).toBe(401)
@@ -77,6 +70,13 @@ describe('host-harness smoke', () => {
     const port = await closedPort()
     await expect(harness.request({ path: '/', port })).rejects.toMatchObject({ code: 'ECONNREFUSED' })
     expect(await harness.upgrade({ path: '/no-such-upgrade' })).toEqual({ kind: 'closed' })
+  })
+
+  it('a protected route with no WebServer authorization service returns 503', async () => {
+    harness = await mountFencedRoute(false)
+    const unavailable = await harness.request({ path: '/smoke' })
+    expect(unavailable.status).toBe(503)
+    expect(unavailable.headers['cache-control']).toBe('no-store')
   })
 
   it('connection: false leaves no connection service', async () => {

@@ -2,24 +2,21 @@
  * WebSocket proxy: the single exact upgrade route `/dsh-local-service/ws?fam=&port=&path=`
  * (design D10). Cookies are `Path=/` so they always reach this route.
  *
- * Admission is the official fence only (browsers send no Sec-Fetch-Site on
- * upgrades; the fence compares Origin and Host exactly). The upstream handshake
+ * Connection admits the upgrade using its Host, Origin and credential checks.
+ * Browsers omit Sec-Fetch-Site on upgrades. The upstream handshake
  * is rebuilt by hand from an allow-list of headers; after a 101 both sockets
  * are piped, including bytes that arrived with the handshake in either direction.
  */
 import { connect } from 'node:net'
-import type { IncomingMessage } from 'node:http'
-import type { Duplex } from 'node:stream'
 import type { Socket } from 'node:net'
+import type { WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { Family } from '../contract.js'
 import { FAMILIES } from '../contract.js'
-import { admitUpgrade, closeWithStatus } from './gate.js'
-import type { BrowserFence } from './gate.js'
+import { closeWithStatus } from './gate.js'
 import { cookiePrefix, filterCookieHeader } from './headers.js'
 import { parsePort, targetFor } from './target.js'
 
 export interface WsDeps {
-  fence: BrowserFence
   webServerPort(): number | undefined
   connectTimeoutMs: number
   inflight: Set<{ destroy(): unknown }>
@@ -37,10 +34,21 @@ const VALID_PATH = /^\/[\x21-\x22\x24-\x7e]*$/
 /** A header value that could break the request framing is never forwarded. */
 const safeValue = (value: string): boolean => !/[\r\n\0]/.test(value)
 
-export function createUpgradeHandler(deps: WsDeps): (req: IncomingMessage, socket: Duplex, head: Buffer) => void {
-  return (req, socket, head) => {
+export function createUpgradeHandler(deps: WsDeps): WebUpgradeRoute['handler'] {
+  return (req, socket, head, peer) => {
     socket.pause()
-    if (!admitUpgrade(deps.fence, req, socket)) return
+    if (peer === undefined) {
+      closeWithStatus(socket, 503)
+      return
+    }
+    if (peer.signal.aborted) {
+      closeWithStatus(socket, 401)
+      return
+    }
+    if (peer.principal.kind !== 'owner') {
+      closeWithStatus(socket, 403)
+      return
+    }
     const url = new URL(req.url ?? '/', 'http://x')
     const one = (name: string): string | undefined => {
       const all = url.searchParams.getAll(name)
@@ -80,13 +88,18 @@ export function createUpgradeHandler(deps: WsDeps): (req: IncomingMessage, socke
       upstream.destroy()
       socket.destroy()
     }
-    upstream.once('close', () => { deps.inflight.delete(upstream); socket.destroy() })
-    socket.once('close', () => { deps.inflight.delete(socket); upstream.destroy() })
-    upstream.on('error', closeBoth)
-    socket.on('error', closeBoth)
-
     // Connect + handshake must finish within the connect timeout; an established tunnel has no time limit.
     const handshakeTimer = setTimeout(closeBoth, deps.connectTimeoutMs)
+    upstream.once('close', () => { deps.inflight.delete(upstream); socket.destroy() })
+    socket.once('close', () => {
+      peer.signal.removeEventListener('abort', closeBoth)
+      clearTimeout(handshakeTimer)
+      deps.inflight.delete(socket)
+      upstream.destroy()
+    })
+    upstream.on('error', closeBoth)
+    socket.on('error', closeBoth)
+    peer.signal.addEventListener('abort', closeBoth, { once: true })
     upstream.once('connect', () => upstream.write(`${lines.join('\r\n')}\r\n\r\n`))
 
     let buffered = Buffer.alloc(0)
