@@ -33,6 +33,8 @@
 # dsh-client-connection 0.2.2-rc.1 lib/index.js:871 的 register() 仍走 `owner.webServer.register`,
 # 本 fragment 继续保留,inject 与 config 来源和官方行匹配。
 #
+# 0.3.0-rc.1 复核：官方仍只注入 webStartup。撤下后同源认证的 /dsh-system-clock/now
+# 从 200 退为 405，官方入口与 remote.mux 正常。升级时须用定制 RPC 验证实际挂载。
 # 退休条件:官方 connection 行的 `inject` 自己带上 `webServer` 时,本 fragment 必须删除。
 # 上游讨论:https://github.com/deepseek-ai/deepseek-harness/discussions/5926
 # 社区同款做法:https://github.com/ysr666/dsh-vision-router/pull/481

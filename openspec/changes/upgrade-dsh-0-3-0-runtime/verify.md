@@ -173,6 +173,9 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 官方 `WebRuntime` 和 `deepseekAuth` 配合 API 搜索 provider，另注册可用的 Messages 替身计数。模拟凭据与 fetch，未设 `searchApiKeyEnv` 或 `searchBaseURL`，传入 API Key、账号与 Magpie 路由标识，分别测试两种凭据的四种有无组合。12/12 符合上文矩阵，8 次搜索只发往对应凭据部署源的 `/v1/tools/search`，4 次不可用均为 `WEB_PROVIDER_CREDENTIAL_MISSING` 并提示 Models 页面和 `DEEPSEEK_API_KEY`，零 Messages 尝试。未发真实计费请求。
 - 官方 Web 初始组合各有一组 Host 与客户端的 action cards、creation recommendations 和 plugin recommendations。合成普通会话请求中可见 `official-plugins` 与 `personalized-pages`，新 profile 设 `action-cards.config.enabled: false` 后两者均不再出现，清单不改变推荐默认。两轮回环 SSE 返回 `stop_reason: refusal`，浏览器可见拒答提示，压缩 JSONL 的 `assistant/attempt` 和 `turn/end` 均记录 `CONTENT_REFUSED`。本地包 TypeScript 未找到按旧 `MALFORMED_RESPONSE` 分类的分支。
 
+- 仅挂官方 base、web-app、本地时钟和会话徽标，独立 HOME 启停 `connection-webserver`。两组 `connection` 各一行，`trustedHosts` 均取自 `ctx.webStartup.trustedHosts`。有补丁时 `inject` 多 `webServer`，时钟 RPC 按匿名、无关 Cookie、认证跨源、认证错误 Host、认证同源顺序为 401/401/403/403/200，验证成功封套。无补丁为 405/405/403/403/405。两组索引登录均 401/303/200，官方 `remote.mux` 均 401/403/403/101，均无法代替定制 RPC 验收。保留补丁。
+- 同轮 `fs-observation-policy` 唯一启用，未读编辑与读后被外部修改再编辑分别记录 `FS_NOT_OBSERVED`、`FS_STALE_VERSION`，文件均未被覆盖，重读后编辑成功。官方运行体同步测试 2/2，覆盖禁用恢复及幂等。心跳只覆盖一个 gateway，实测两次 ping 相隔约 5 秒，不回 pong 再过约 5 秒关闭，回 pong 对照仍连通。`session-id-copy` 加载行、浏览器入口与脚本各一，空白会话无徽标，A → B → A 均恰一枚六字符徽标，点击后剪贴板为当前完整 ID，无跳转，提示消失。浏览器模拟在线，使用回环模型，两个 Host 均退出 0。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
