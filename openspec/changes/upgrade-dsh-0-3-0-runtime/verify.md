@@ -179,6 +179,20 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 保留 `subscriptions-sandbox-shim`，仅适用于全访问且免审批的部署。旧实现虽标记已包装 `adapter.stream`，但官方 0.3 走 `prepareCall` 返回的流，实装 subscriptions 0.9.12 的启用组和停用组均泄出升级字段。改包准备好的请求后，官方 BlockAssembler 与生命周期等测试 36/36。两个新 Web Host 分别开关补丁，模拟账号和 Responses 传输，均零出站 socket 尝试、退出 0。启用后 Codex、Grok 均不再收到两个升级属性，执行参数保留命令和描述，损坏 JSON 仍报 `INVALID_ARGS`。关闭后全访问下完整同级和较窄请求仍能执行，但单独传较窄目标报 `SANDBOX_ESCALATION_INVALID_ARGUMENT`，启用后该样本执行成功。受限模式按部署约束只在关闭组验证，申请更宽权限触发审批，拒绝后未执行。
 - 冷恢复后启用组持久化参数和再次发出的历史均无升级字段，真实工具调用与结果保留。另构造含中断通知、孤立助手调用、孤立结果和两种合法配对的历史，两组均保留通知文本和合法配对。关闭组的 Codex 会给两条无结果调用补未知结果，启用组在序列化前剔除孤立项。此项为构造历史对照，未连接真实订阅账号。
 
+## 根套件和分包回归（4.1）
+
+- 隔离 Node 24.22.3 下按各包声明运行 typecheck、build、test，18 包 52 项均有通过结果。首轮 Sidebar 图标缺 sessionData，OpenSpec 测试引用了干净 HOME 没有的 anvil。补齐真实投影前置服务、使用内置 schema 后，空 HOME 分别通过 72 和 162 项。`npm ls --all`、本地 peer 13 项及 `npm run check:artifacts` 通过。订阅 shim 指定官方 LLM 入口，36 项全过。Memex 离线 945 项，不运行会访问真实服务的 live 套件。
+- 默认分包测试中 Worktree 2 项、Host 浏览 1 项及 Pet preset 1 项另用官方依赖图补跑，所在文件分别 5/5、6/6、11/11。Pet 另有 27 项跳过，包括缺少 ffmpeg/ffprobe 的 23 项视频测试、绑定 0.1.2 特定构建的 3 项和依赖旧 compat Inbox 导出的 1 项。这些用例未计为通过。
+- 首次根套件失败 10 项。同步夹具版本与本地包对齐，恢复二次无变化。noPet 夹具改用 Cordis 根及入口 URL 事件，图标加载真实 slots 并等 React 收尾，示例 pin、搜索索引和三条超长说明同步更新。Linux 重跑 812 通过、2 跳过。Windows 清理夹具只做语法检查，未验证 Windows ACL。
+- 两项默认跳过的 MCP 接线原先仍使用旧注册表和执行参数。设置 `DSH_TEST_OFFICIAL_RUNTIME` 为官方 0.3.0-rc.1 独立安装根，验证真实 stdio 返回约束、批量调用中单一结果 ID、结构化内容和仅卸载 bridge 后工具消失。指向缺包目录两项均失败、无跳过。带完整图执行 `npm test`，814/814，无跳过。
+
+## 离线升级与恢复（4.3）
+
+- 从 `0fa79220` 的工作区清单和依赖锁用 `npm ci --ignore-scripts` 重建旧依赖。两版使用官方 AgentLoop 和进程内合成模型，各进程退出后才复制。旧 0.2.2-rc.1 写入 v4 zstd 事件 12 条，合成配置、清单、会话锁和日志逐文件校验 SHA-256。0.3.0-rc.1 从独立副本读回首轮，`workingDirectory.set` 写入第 13 条不可忽略的 `workspace-root/change`。完成下一轮后另存候选，独立进程读回 28 条和目录投影。旧版仅打开由备份完整恢复的另一目录，续聊后冷读 22 条。日志摘要前缀依次为切换前与恢复前 `a67d132e3f9b`、候选 `1449bfa320c7`、旧版续聊后 `e63d0c79ee01`。
+- Pet 库 `plugins/dsh-pet/state.sqlite` 独立备份。旧 Pet 0.2.16 写入一条合成任务，候选 Pet 0.3.0 在副本追加，冷读两条，旧版恢复后仅一条，SHA-256 与原始备份一致。域版本 20、user_version 0、DELETE 模式，退出后无附属日志。
+- 旧基线使用 JSONL。旧锁文件无可选会话 SQLite 包，`npm view @deepseek-ai/dsh-session-persistence-sqlite versions --json` 也无 0.2.2-rc.1。补充实验按官方 v1 DDL 写入由旧 JSONL 读回的两条合成事件，官方 0.3 将副本迁至 v3，追加后冷读三条。恢复 v1 库与备份字节一致，解码两条旧帧。未验证旧版官方 SQLite 插件。仅对可丢弃副本重定位 `.segments` 中校验过的绝对数据库路径。会话库运行时存在 WAL 和 SHM，退出后均消失。两库 integrity_check 均正常，无外键违例。
+- 回退先停止所有写入进程，保全含新增数据的候选完整目录及相应版本。分开核对两库、关联文件、日志和配置。若仍有附属日志，停止本次文件复制并先取得一致快照。恢复切换前整套备份、原路径、代码、清单、依赖锁与精确运行体，核对校验值后才允许旧版打开。新增数据保留在候选副本，不自动合回。以上只使用隔离合成数据，未执行生产恢复。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
