@@ -68,12 +68,12 @@ test('POSIX noPet cleanup verifies boundaries before touching its descriptor', p
   const disposers = [], warnings = []
   const fiber = { state: 2 }
   const loader = { root: { data: [], tree: { store: {} } }, getTasks: () => [], entries: () => [], await: async () => {} }
-  loader.ctx = { root: { fiber } }
+  loader.ctx = { [Symbol.for('cordis.root')]: { fiber } }
   noPetStopPlugin({
-    fiber, root: { fiber }, loader, profileContext: { name: 'web', home: f.home },
+    fiber, ...loader.ctx, loader, profileContext: { name: 'web', home: f.home },
     get: name => name === 'appReady' ? { onReady: callback => { callback(); return () => {} } } : undefined,
     on() {}, effect(callback) { const dispose = callback(); if (typeof dispose === 'function') disposers.push(dispose) },
-    connection: { authenticatedUrl: origin => `${origin}/?token=fixture-only` },
+    emit(event, origin, entries) { if (event === 'webserver/entry-url') entries.push({ label: 'dsh web', open: true, url: `${origin}/?token=fixture-only` }) },
     webServer: { port: 40001, register: () => () => {} }, logger: { warn: message => warnings.push(message) },
   }, { dshVersion: known.dshVersion })
   await new Promise(setImmediate)

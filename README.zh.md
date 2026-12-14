@@ -62,7 +62,7 @@ POSIX start/stop/restart 要求 `lsof`、`ps`（用系统包管理器安装 lsof
 
 <!-- fixture: minimal-manifest -->
 ```yaml
-dshVersion: 0.2.2-rc.1
+dshVersion: 0.3.0-rc.1
 autoUpdate:
   enabled: false
 customizations: []
@@ -238,6 +238,7 @@ tests/                   仓库级测试
 - [dsh-collab-config](patches/dsh-collab-config.yml) — dsh-collab 配置补丁：邀请即授权，并声明 `pet-locus` 托管 channel，供 Pet Locus 以代理成员接入。
 - [home-network-model-guard-config](patches/home-network-model-guard-config.yml) — 配置补丁：按真实 provider id 逐个列出 Magpie 各归属 route（`dsh-magpie-connector-<owner>`），使其不受本机出口门禁约束。
 - [ponytail-skills](patches/ponytail-skills.yml) — 只为 ponytail 包挂载专属 skill provider 的 composition patch。
+- [web-search-provider](patches/web-search-provider.yml) — 固定使用 DeepSeek 搜索 API，保留用户的抓取设置。Magpie 优先使用 API Key，无 Key 时可使用已登录的 DeepSeek 账号。
 - [websocket-heartbeat](patches/websocket-heartbeat.yml) — 配置补丁：把官方 gateway 的 WebSocket 心跳放宽到 5 秒，使大体量历史在短暂网络抖动时不被断开。
 
 ### 自研（独立仓库）

@@ -86,12 +86,12 @@ async function fixture(t, producer = 'pet') {
   if (producer === 'pet') await publishStopDescriptor(directory, port, descriptor)
   else {
     const fiber = { state: 2 }, loader = { root: { data: [], tree: { store: {} } }, getTasks: () => [], entries: () => [], await: async () => {} }
-    loader.ctx = { root: { fiber } }
+    loader.ctx = { [Symbol.for('cordis.root')]: { fiber } }
     const ctx = {
-      fiber, root: { fiber }, loader, profileContext: { name: 'web', home: directory },
+      fiber, ...loader.ctx, loader, profileContext: { name: 'web', home: directory },
       get: name => name === 'appReady' ? { onReady: callback => { callback(); return () => {} } } : undefined,
       on() {}, effect(callback) { const dispose = callback(); if (typeof dispose === 'function') cleanups.push(dispose) },
-      connection: { authenticatedUrl: () => descriptor.authenticatedUrl, requestRejection: () => undefined },
+      emit(event, origin, entries) { if (event === 'webserver/entry-url') entries.push({ label: 'dsh web', open: true, url: descriptor.authenticatedUrl }) },
       webServer: { port, register(value) { route = value; return () => { route = undefined } } },
       logger: { warn() {} },
     }

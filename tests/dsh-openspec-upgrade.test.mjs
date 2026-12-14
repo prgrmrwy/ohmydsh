@@ -7,10 +7,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { overlayFixture } from './helpers/overlay-fixture.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const pkg = JSON.parse(await readFile(path.join(REPO, 'packages/dsh-openspec/package.json'), 'utf8'))
 const lib = (name) => import(pathToFileURL(path.join(REPO, 'packages/dsh-openspec/lib', name)).href)
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 // Versions follow the repo's real pin, so bumping @fission-ai/openspec never needs a test edit.
-const CURRENT = JSON.parse(await readFile(path.join(REPO, 'packages/dsh-openspec/package.json'), 'utf8')).dependencies['@fission-ai/openspec']
+const CURRENT = pkg.dependencies['@fission-ai/openspec']
 const bump = (version, n) => { const [major, minor, patch] = version.split('.'); return `${major}.${minor}.${Number(patch) + n}` }
 const NEXT = bump(CURRENT, 1)
 const NEXT2 = bump(CURRENT, 2)
@@ -18,7 +19,7 @@ const NEXT2 = bump(CURRENT, 2)
 async function setup(t) {
   const fx = await overlayFixture({
     externalRoot: false,
-    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: 0.1.0\n    enabled: true\n`,
+    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: ${pkg.version}\n    enabled: true\n`,
   })
   t.after(() => rm(fx.root, { recursive: true, force: true }))
   await cp(path.join(REPO, 'packages/dsh-openspec'), path.join(fx.repo, 'packages/dsh-openspec'), { recursive: true, filter: (src) => !src.includes(`${path.sep}node_modules`) })

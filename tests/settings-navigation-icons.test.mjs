@@ -13,13 +13,14 @@ const ids = ['dsh-pet', 'dsh-memex', 'dsh-magpie-connector', 'auto-model-routing
 const packages = ['dsh-pet', 'dsh-memex', 'dsh-magpie-connector', 'dsh-auto-model-routing']
 
 // Load real browser bundles through their factories with one host React.
-function loadBundle(filename, dom) {
+function loadBundle(filename, dom, slots) {
   let exports
   const window = dom.window
   const loader = window.__ModuleLoader__
   window.__ModuleLoader__ = { load({ factory }) { exports = factory(id => {
     // Settings content and composer controls are not mounted by this icon test.
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return new Proxy({}, { get: () => () => null })
+    if (id === '@deepseek-ai/dsh-client-ui-slots/client') return slots
     return require(id)
   }) } }
   runInNewContext(readFileSync(filename, 'utf8'), {
@@ -59,7 +60,8 @@ for (const hasIconSlot of [true, false]) {
     let root
     try {
       const rendererPath = require.resolve('@deepseek-ai/dsh-client-ui-renderer/client')
-      const renderer = loadBundle(rendererPath, dom)
+      const slots = loadBundle(require.resolve('@deepseek-ai/dsh-client-ui-slots/client'), dom)
+      const renderer = loadBundle(rendererPath, dom, slots)
       await ctx.plugin({ name: 'real-renderer', apply: renderer.apply })
       const children = {
         'settings.section': { kind: 'list', scope: 'root' },
@@ -94,7 +96,7 @@ for (const hasIconSlot of [true, false]) {
         scope.slots.register({ name: 'root', children }, Shell)
         for (const id of ['plugins', 'old-connect']) scope.slots.register({ name: 'settings.section', id, label: 'Magpie' }, () => null)
       } })
-      const clientBundles = packages.map(name => loadBundle(new URL(`../packages/${name}/lib/client.js`, import.meta.url).pathname, dom))
+      const clientBundles = packages.map(name => loadBundle(new URL(`../packages/${name}/lib/client.js`, import.meta.url).pathname, dom, slots))
       const languages = packages.map(() => locale())
       const mountClients = async () => {
         const forks = []
@@ -171,6 +173,8 @@ for (const hasIconSlot of [true, false]) {
     } finally {
       if (root) flushSync(() => root.unmount())
       await ctx.fiber.dispose()
+      // Let React finish queued work while the browser globals are still available.
+      await new Promise(setImmediate)
       dom.window.close()
       for (const key of ['window', 'document', 'HTMLElement', 'MutationObserver']) {
         if (prior[key]) Object.defineProperty(globalThis, key, prior[key])

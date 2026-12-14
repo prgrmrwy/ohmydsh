@@ -7,10 +7,10 @@ import path from 'node:path'
 import { overlayFixture } from './helpers/overlay-fixture.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const pkg = JSON.parse(await readFile(path.join(REPO, 'packages/dsh-openspec/package.json'), 'utf8'))
 
 test('dsh_openspec_clean_sync_then_noop_with_notice', async (t) => {
   const manifest = await readFile(path.join(REPO, 'dsh.yaml'), 'utf8')
-  const pkg = JSON.parse(await readFile(path.join(REPO, 'packages/dsh-openspec/package.json'), 'utf8'))
   const lock = JSON.parse(await readFile(path.join(REPO, 'package-lock.json'), 'utf8'))
   const customization = manifest.match(/- id: dsh-openspec[\s\S]*?(?=\n   - id:|\n\S|$)/)?.[0]
 
@@ -25,7 +25,7 @@ test('dsh_openspec_clean_sync_then_noop_with_notice', async (t) => {
 
   const fx = await overlayFixture({
     externalRoot: false,
-    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: 0.1.0\n    enabled: true\n`,
+    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: ${pkg.version}\n    enabled: true\n`,
   })
   t.after(() => rm(fx.root, { recursive: true, force: true }))
   await cp(path.join(REPO, 'packages/dsh-openspec'), path.join(fx.repo, 'packages/dsh-openspec'), { recursive: true })
@@ -45,13 +45,13 @@ test('dsh_openspec_clean_sync_then_noop_with_notice', async (t) => {
 test('dsh_openspec_pin_mismatch_vs_lockfile_fails_without_profile_change', async (t) => {
   const fx = await overlayFixture({
     externalRoot: false,
-    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: 0.1.0\n    enabled: true\n`,
+    manifest: `dshVersion: 0.1.5-rc.2\ncustomizations:\n  - id: dsh-openspec\n    type: package\n    source: local\n    version: ${pkg.version}\n    enabled: true\n`,
   })
   t.after(() => rm(fx.root, { recursive: true, force: true }))
   await cp(path.join(REPO, 'packages/dsh-openspec'), path.join(fx.repo, 'packages/dsh-openspec'), { recursive: true })
   await writeFile(path.join(fx.repo, 'package.json'), await readFile(path.join(REPO, 'package.json')))
   const lock = JSON.parse(await readFile(path.join(REPO, 'package-lock.json'), 'utf8'))
-  const pin = JSON.parse(await readFile(path.join(REPO, 'packages/dsh-openspec/package.json'), 'utf8')).dependencies['@fission-ai/openspec']
+  const pin = pkg.dependencies['@fission-ai/openspec']
   const [major, minor, patch] = pin.split('.').map(Number)
   const stale = `${major}.${minor}.${patch + 1}` // any lock version that differs from the package.json pin
   lock.packages['packages/dsh-openspec'].dependencies['@fission-ai/openspec'] = stale
