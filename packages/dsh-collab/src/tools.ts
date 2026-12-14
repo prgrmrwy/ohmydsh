@@ -120,15 +120,14 @@ const WRITE_OPS: Readonly<Record<string, WriteOp>> = { collab_create_item: 'crea
 export const AUTO_JOIN_CMD_ID = 'dsh-collab:auto-join'
 /**
  * Member trust: after a successful invite, the Host joins on behalf of the
- * invitee it just claimed (Host-vouched identity; never a model-chosen address
- * beyond the invite target). Failure leaves the invite as is.
+ * invitee. Failure leaves the invite as is.
  */
 export async function autoJoin(host: CollabHost, access: SessionAccess, spaceId: string, address: string): Promise<boolean> {
-  // A replayed invite may name a session that has since lost admission.
-  if (typeof address !== 'string' || !access.admissible(address)) return false
   try {
-    const command = host.context(address, spaceId, AUTO_JOIN_CMD_ID)
-    await host.command(address, spaceId, AUTO_JOIN_CMD_ID, service => service.join(command))
+    // The successful invite vouches for the address; a receipt can outlive ordinary eligibility.
+    const caller = await access.owned(address, () => true)
+    const command = host.context(caller, spaceId, AUTO_JOIN_CMD_ID)
+    await host.command(caller, spaceId, AUTO_JOIN_CMD_ID, service => service.join(command))
     return true
   } catch { return false }
 }

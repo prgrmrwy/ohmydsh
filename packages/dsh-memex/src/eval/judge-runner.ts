@@ -2,6 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { randomUUID } from 'node:crypto'
 import { installJudgeBoundary, type BoundaryProtocol } from './judge-boundary.js'
 import { requirePristineJudgeParent } from './judge-parent.js'
 import { runBoundedJudge } from './judge-lifetime.js'
@@ -15,12 +17,15 @@ export async function runHostJudge(ctx: Context, parent: Agent, protocol: Bounda
   requirePristineJudgeParent(parent)
   const subagents = ctx.get('subagents')
   if (!subagents) throw new Error('Judge spawn service unavailable')
+  const childId = SessionId(`session-${randomUUID()}`)
   busy.add(parent)
-  let boundary!: ReturnType<typeof installJudgeBoundary>
+  let boundary: ReturnType<typeof installJudgeBoundary> | undefined
   let gate: ReturnType<Context['plugin']> | undefined
   try {
-    gate = ctx.plugin({ name: 'memex-eval-judge-request', inject: ['agents'], apply(child: Context) { boundary = installJudgeBoundary(child, parent, protocol, budget) } })
+    gate = ctx.plugin({ name: 'memex-eval-judge-request', inject: ['agents', 'subagents'], apply(child: Context) { boundary = installJudgeBoundary(child, parent, childId, protocol, budget) } })
     await gate
+    const installed = boundary
+    if (!installed) throw new Error('Judge request boundary unavailable')
     requirePristineJudgeParent(parent)
     const routing = ctx.get('autoModelRouting' as never) as { call(operation: 'state' | 'setMode', payload: unknown): Promise<unknown> } | undefined
     if (!routing) throw new Error('Judge routing service unavailable')
@@ -36,14 +41,14 @@ export async function runHostJudge(ctx: Context, parent: Agent, protocol: Bounda
       // child tool-less even if the parent's generation ever changed.
       const run = await subagents.startActivation({
         provider: 'spawn', label: 'memex-eval-judge', signal: childSignal, delivery: 'caller',
-        parent, prompt: [{ type: 'text', text: protocol.prompt }], agentPreset: JUDGE_PRESET,
+        parent, childId, prompt: [{ type: 'text', text: protocol.prompt }], agentPreset: JUDGE_PRESET,
         agentOptions: { provider: protocol.provider, model: protocol.model, maxTokens: 2048,
           ...(protocol.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(protocol.effort) }) },
         outputSchema: protocol.schema as ObjectJsonSchema, maxDepth: 1,
       })
       return {
         result: run.result.then(result => {
-          if (result.stopReason !== 'completed' || result.structured === undefined || boundary.checked() === 0) throw new Error('Judge structured result unavailable')
+          if (run.childId !== childId || result.stopReason !== 'completed' || result.structured === undefined || installed.checked() === 0) throw new Error('Judge structured result unavailable')
           return result.structured
         }),
         dispose: () => run.dispose(),

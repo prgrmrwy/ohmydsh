@@ -2,15 +2,20 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rm, realpath } from 'node:fs/promises'
 import { join, dirname, basename } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
-import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import LlmRuntime, { createUserMessage, LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm'
-import SessionProjection from '@deepseek-ai/dsh-session-projection'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import { consumerPlugin, executeTool, moduleOf } from './support/controller-harness.mjs'
+
+const { Context } = await moduleOf('cordis')
+const { default: AgentRegistry } = await moduleOf('dsh-agent')
+const { default: AgentLoop } = await moduleOf('dsh-agent-loop')
+const { default: LlmRuntime, createUserMessage, LlmAdapter, ToolCallId } = await moduleOf('dsh-llm')
+const { default: SessionProjection } = await moduleOf('dsh-session-projection')
+const { SessionId } = await moduleOf('dsh-session')
+const { default: SessionStore } = await moduleOf('dsh-session-store')
+const { default: SessionData } = await moduleOf('dsh-session-data-persisted')
+const NativeToolRegistry = await moduleOf('dsh-tool-registry-native')
+const JsonlSessionPersistence = await moduleOf('dsh-session-persistence-jsonl')
+const { default: SystemPrompt } = await moduleOf('dsh-system-prompt')
+const { default: ToolRuntime, defineTool } = await moduleOf('dsh-tools')
 
 function deferred() {
   let resolve
@@ -58,7 +63,7 @@ assert.ok(fixtureHome, 'run with DSH_COLLAB_COMPONENT_HOME and HOME/DSH_HOME poi
 assert.equal(process.env.HOME, fixtureHome)
 assert.equal(process.env.DSH_HOME, fixtureHome)
 
-async function harness(t, script, options = {}) {
+async function harness(t, script) {
   const parent = await realpath(fixtureHome)
   const root = await mkdtemp(join(parent, 'case-'))
   const home = join(root, 'home')
@@ -81,14 +86,13 @@ async function harness(t, script, options = {}) {
       await rm(checked, { recursive: true })
     }
   })
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SystemPrompt, { persona: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(SessionProjection)
-  if (options.persistence) await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(SessionStore, {}).inertia
+  await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' }).inertia
+  await ctx.plugin(SessionData, {}).inertia
+  for (const plugin of [LlmRuntime, SessionProjection, AgentRegistry]) await ctx.plugin(plugin, {}).inertia
+  await ctx.plugin(SystemPrompt, { persona: '' }).inertia
+  for (const plugin of [ToolRuntime, NativeToolRegistry, AgentLoop]) await ctx.plugin(plugin, {}).inertia
+  assert.ok(ctx.agentLoop, 'real AgentLoop was activated')
   const adapter = new ScriptedAdapter(script)
   ctx.llm.registerAdapter(['scripted'], adapter)
   const handle = await ctx.agents.create({
@@ -121,11 +125,11 @@ for (const busy of [false, true]) test(`component-notify: result without reply w
   ctx.provide('workspaceRegistry', { archivedSessionIds: [], list: () => [] })
   ctx.provide('sessionQuery', { listSessions: async () => [sender, target].map(agent => ({ header: agent.session.header, live: true, persisted: true })) })
   ctx.provide('sessionController', { resolveAgent: async id => ({ agent: ctx.agents.get(id) }) })
-  const plugin = await import('../lib/index.js')
+  const plugin = await consumerPlugin(root)
   const handle = ctx.plugin(plugin, { dataDir: join(root, 'ledger'), admission: 'allowlist', allowedSessionIds: [sender.id, target.id], denySessionIds: [], memberTrust: true, managedChannels: [] })
   await handle.inertia; assert.equal(handle.state, 2)
   const call = async (name, args, agent = sender) => {
-    const out = await ctx.tools.execute({ callId: `notify-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
+    const out = await executeTool(ctx, { callId: `notify-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!out.isError && !out.value.error, JSON.stringify(out)); return out.value
   }
   const nextPointer = () => {
@@ -164,7 +168,7 @@ for (const busy of [false, true]) test(`component-notify: result without reply w
 })
 
 test('component-persistence: plugin source and exact message ID survive JSONL checkpoint/reopen', { timeout: 10000 }, async t => {
-  const { ctx, agent, root, handle, assertCompleted } = await harness(t, [textResponse('persisted')], { persistence: true })
+  const { ctx, agent, root, handle, assertCompleted } = await harness(t, [textResponse('persisted')])
   const message = input('collab-pointer-persisted', { kind: 'plugin:dsh-collab' })
   agent.followup(message)
   await agent.whenIdle()
@@ -177,8 +181,8 @@ test('component-persistence: plugin source and exact message ID survive JSONL ch
   // SessionStore. This does not resume an Agent or mount any preset.
   const reader = new Context()
   try {
-    await reader.plugin(SessionStore)
-    await reader.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
+    await reader.plugin(SessionStore, {}).inertia
+    await reader.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' }).inertia
     const stored = await reader.sessionPersistence.open(SessionId('component-b'), 'read')
     let events
     try { events = (await stored.read()).events } finally { await stored.close() }

@@ -19,8 +19,8 @@ export interface IntegratorAdapter {
   claim(address: string): boolean | Promise<boolean>
   presence(target: ManagedTarget): Presence | Promise<Presence>
   deliver(target: ManagedTarget, pointer: Pointer): void | Promise<void>
-  /** Address, or address plus a stamp derived from the executing session (never from the model). */
-  resolveCaller(agent: Agent): string | { address: string; stamp?: Ext } | undefined
+  /** A managed caller must supply the direct parent ID from its verified binding. */
+  resolveCaller(agent: Agent): string | { address: string; parentSessionId?: string; stamp?: Ext } | undefined
   holds(address: string): boolean
   /** Synchronous, in-memory: does this integrator own the ordinary session? Enables `actAs` and `disposeRequest` for session-authored requests. */
   owns?(sessionId: string): boolean
@@ -93,7 +93,7 @@ export function safePointer(pointer: Pointer): Pointer {
 }
 
 interface Attachment { channel: string; adapter: IntegratorAdapter; epoch: number }
-export interface ManagedClaim { channel: string; address: string; epoch: number; stamped?: StampView }
+export interface ManagedClaim { channel: string; address: string; epoch: number; parentSessionId?: string; stamped?: StampView }
 
 /**
  * Host-declared integrator channels, their current attachment and attach
@@ -125,20 +125,22 @@ export class Integrations {
     }
     return out
   }
-  /** A string address, or `{address, stamp?}` whose stamp is a plain JSON object of at most 1 KiB; anything else is no claim. */
+  /** Keep address-only claims visible for ambiguity checks. Only a verified parent binding can authorize a child. */
   private claimOf(owner: Attachment, resolved: unknown): ManagedClaim | undefined {
     if (typeof resolved === 'string') return resolved.length > 0 ? { channel: owner.channel, address: resolved, epoch: owner.epoch } : undefined
     if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) return
-    const { address, stamp } = resolved as { address?: unknown; stamp?: unknown }
+    const { address, parentSessionId, stamp } = resolved as { address?: unknown; parentSessionId?: unknown; stamp?: unknown }
     if (typeof address !== 'string' || !address.length) return
-    if (stamp === undefined) return { channel: owner.channel, address, epoch: owner.epoch }
+    const claim: ManagedClaim = { channel: owner.channel, address, epoch: owner.epoch }
+    if (typeof parentSessionId === 'string') claim.parentSessionId = parentSessionId
+    if (stamp === undefined) return claim
     const key = stampKey(stamp)
     if (key === undefined) return
     const value = JSON.parse(key) as Ext
     const adapter = owner.adapter
     const visible = typeof adapter.visible === 'function' ? (subject: Subject, lookup: Lookup) => adapter.visible!(structuredClone(value), structuredClone(subject), lookup) === true : undefined
     const recipients = Array.isArray(adapter.recipients) ? adapter.recipients.filter((r): r is string => typeof r === 'string') : []
-    return { channel: owner.channel, address, epoch: owner.epoch, stamped: { stamp: value, key, recipients, ...(visible ? { visible } : {}) } }
+    return { ...claim, stamped: { stamp: value, key, recipients, ...(visible ? { visible } : {}) } }
   }
   supportsSessionMode(mode: string) { return this.modes.has(mode) }
   sessionMode(mode: string) { return this.modes.get(mode)?.handler }

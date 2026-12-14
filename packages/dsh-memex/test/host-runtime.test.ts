@@ -18,7 +18,8 @@ it('resolves an explicitly selected graph without falling back to the default', 
   writeFileSync(manifest, '{}')
   writeFileSync(join(root, 'marker.cjs'), 'module.exports = "selected-host"')
   expect(hostTestRequire(manifest)('./marker.cjs')).toBe('selected-host')
-  expect(() => hostTestRequire(manifest).resolve('@deepseek-ai/dsh-subagent')).toThrow()
+  expect(hostTestRequire().resolve('./test/host-runtime.ts')).toBeTypeOf('string')
+  expect(() => hostTestRequire(manifest).resolve('./test/host-runtime.ts')).toThrow()
 })
 
 it('rejects relative, missing, directory and non-manifest selections', () => {

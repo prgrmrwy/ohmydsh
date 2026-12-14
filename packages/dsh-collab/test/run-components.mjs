@@ -9,7 +9,10 @@ const root = await mkdtemp(join(parent, 'dsh-collab-components-'))
 try {
   const child = spawn(process.execPath, ['--test', fileURLToPath(new URL(process.argv.includes('--controller') ? './controller-seams.test.mjs' : './component-seams.test.mjs', import.meta.url))], {
     stdio: 'inherit',
-    env: { PATH: process.env.PATH, HOME: root, DSH_HOME: root, DSH_COLLAB_COMPONENT_HOME: root },
+    env: {
+      PATH: process.env.PATH, HOME: root, DSH_HOME: root, DSH_COLLAB_COMPONENT_HOME: root,
+      ...(process.env.DSH_COLLAB_DEPENDENCY_ROOT ? { DSH_COLLAB_DEPENDENCY_ROOT: process.env.DSH_COLLAB_DEPENDENCY_ROOT } : {}),
+    },
   })
   const result = await new Promise((resolve, reject) => {
     child.once('error', reject)

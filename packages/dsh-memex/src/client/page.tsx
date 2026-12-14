@@ -20,7 +20,7 @@
  *
  * @module dsh-memex/client/page
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type JSX } from 'react'
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import {

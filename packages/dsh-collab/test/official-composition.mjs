@@ -2,12 +2,16 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, cp, symlink, writeFile, readFile, realpath, rm, access } from 'node:fs/promises'
 import { watch } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, dirname, basename } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join, dirname, basename, isAbsolute } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { createRequire } from 'node:module'
-const deps = fileURLToPath(new URL('../../../spike/collab-host/', import.meta.url))
+import { moduleUrl } from './support/controller-harness.mjs'
+
+const deps = process.env.DSH_COLLAB_DEPENDENCY_ROOT
+assert.ok(deps && isAbsolute(deps), 'Point DSH_COLLAB_DEPENDENCY_ROOT at the isolated DSH 0.3 installation')
 const bin = join(deps, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+const { version } = JSON.parse(await readFile(join(deps, 'node_modules/@deepseek-ai/dsh/package.json'), 'utf8'))
+assert.equal(version, '0.3.0-rc.1')
 const parent = await realpath(tmpdir()), home = await mkdtemp(join(parent, 'collab-direct-'))
 const exists = path => access(path).then(() => true, () => false)
 try {
@@ -21,13 +25,14 @@ try {
   for (const replay of [false, true]) {
     const ready = join(home, replay ? 'ready-replay' : 'ready-first'), failed = join(home, replay ? 'failed-replay' : 'failed-first')
     const serviceRows = [
-      ['dsh-llm', {}], ['dsh-session', {}], ['dsh-session-projection', {}], ['dsh-system-prompt', { persona: '' }], ['dsh-tools', {}], ['dsh-agent', {}],
-      ['dsh-session-persistence-jsonl', { root: join(runtime, 'sessions'), compression: 'none' }], ['dsh-agent-loop', { agents: [] }], ['dsh-agent-default-model', { provider: 'scripted', model: 'scripted' }],
-      ['dsh-typert-registry', {}], ['dsh-commands', {}], ['dsh-credentials-local', { dshHome: runtime, watch: false }], ['dsh-client-connection', {}], ['dsh-attachment-local', { dshHome: runtime }], ['dsh-client-file-upload', {}],
-      ['dsh-sandbox-policy', { mode: 'danger-full-access', workspaceRoot: runtime }], ['dsh-fs-sandbox', { cwd: runtime }], ['dsh-user-approval', { policy: 'never' }], ['dsh-tool-fs', {}],
+      ['dsh-llm', {}], ['dsh-session-store', {}], ['dsh-session-projection', {}], ['dsh-system-prompt', { persona: '' }], ['dsh-tools', {}], ['dsh-tool-registry-native', {}], ['dsh-agent', {}],
+      ['dsh-session-persistence-jsonl', { root: join(runtime, 'sessions'), compression: 'none' }], ['dsh-session-data-persisted', {}], ['dsh-agent-loop', {}], ['dsh-agent-default-model', { provider: 'scripted', model: 'scripted' }],
+      ['dsh-typert-registry', {}], ['dsh-api-remote-access', {}], ['dsh-api-gateway', {}], ['dsh-commands', {}], ['dsh-credentials-local', { dshHome: runtime, watch: false }], ['dsh-client-connection', {}], ['dsh-attachment-local', { dshHome: runtime }], ['dsh-client-file-upload', {}],
+      ['dsh-sandbox-policy', { mode: 'danger-full-access', workspaceRoot: runtime }], ['dsh-fs-sandbox', { cwd: runtime }], ['dsh-working-directory', { defaultDirectory: runtime }], ['dsh-user-approval', { policy: 'never' }], ['dsh-tool-fs', {}],
       ['dsh-subprocess-local', {}], ['dsh-sandbox-local', {}], ['dsh-bash-sandbox', {}], ['dsh-jobs-local', {}], ['dsh-shell-env', {}], ['dsh-tool-bash', {}],
-      ['dsh-session-query', {}], ['dsh-storage', {}], ['dsh-storage-sqlite', { path: join(runtime, 'state.sqlite') }], ['dsh-storage-domain', { backend: 'sqlite' }], ['dsh-workspace', {}], ['dsh-agent-preset-registry', { default: 'P1' }], ['dsh-api-session-controller', { nativeOpen: false }],
-    ].map(([name, config]) => ({ id: name, name: pathToFileURL(createRequire(join(deps, 'package.json')).resolve(`@deepseek-ai/${name}`)).href, config }))
+      ['dsh-session-query', {}], ['dsh-storage', {}], ['dsh-storage-sqlite', { path: join(runtime, 'state.sqlite') }], ['dsh-storage-domain', { backend: 'sqlite' }], ['dsh-workspace', {}], ['dsh-agent-preset-registry', { default: 'P1' }], ['dsh-api-session-controller', {}],
+      ['dsh-subagent', {}], ['dsh-subagent-spawn-in-process', {}],
+    ].map(([name, config]) => ({ id: name, name: moduleUrl(name), config }))
     await symlink(join(deps, 'node_modules'), join(profile, 'node_modules'), 'dir').catch(error => { if (error.code !== 'EEXIST') throw error })
     await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify([{ insert: [
       ...serviceRows,

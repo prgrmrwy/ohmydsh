@@ -14,8 +14,10 @@ const workspace = fileURLToPath(new URL('../../../', import.meta.url))
 // The repository's fake installer copies bytes only. Real tsdown builds and
 // Node imports below verify actual consumer artifacts, not installer behavior.
 test('consumer-sync: current source changes deployed bytes and repeated sync is a no-op', async () => {
-  const fx = await overlayFixture({ externalRoot: false, manifest: `dshVersion: 0.2.0-rc.2\ncustomizations:\n  - id: dsh-collab\n    type: package\n    source: local\n    version: 0.1.0\n    enabled: true\n    buildInputs: [packages/collab-kernel/src, packages/collab-kernel/package.json, packages/dsh-collab/tsdown.config.ts]\n` })
+  const fx = await overlayFixture({ externalRoot: false, manifest: `dshVersion: 0.3.0-rc.1\ncustomizations:\n  - id: dsh-collab\n    type: package\n    source: local\n    version: 0.2.0\n    enabled: true\n    buildInputs: [packages/collab-kernel/src, packages/collab-kernel/package.json, packages/dsh-collab/tsdown.config.ts]\n` })
   try {
+    // Keep the extensionless fake-dsh CommonJS when TMPDIR is in an ESM workspace.
+    await writeFile(join(fx.root, 'package.json'), '{"type":"commonjs"}')
     const pkg = join(fx.repo, 'packages/dsh-collab')
     await cp(join(workspace, 'packages/dsh-collab'), pkg, { recursive: true, filter: path => !/(?:^|\/)(?:lib|test|node_modules)(?:\/|$)/.test(path.slice(join(workspace, 'packages/dsh-collab').length)) })
     await symlink(buildModules, join(pkg, 'node_modules'), 'dir')

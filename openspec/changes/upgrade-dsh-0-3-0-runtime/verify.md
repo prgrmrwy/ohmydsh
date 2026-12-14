@@ -115,6 +115,13 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 真实控制器验证普通分叉使用自己的 ID、绑定正确的托管子可以调用。side 冷邀请与实时调用均被拒，拒绝路径核对模型调用增量和台账字节。最终守卫重验对象、父与根，缺少绑定父的旧地址声明不再能授权。当前 Pet adapter 不走托管调用者路径。Linux shell 报告 `partial`，实际只读写入被拒，文件不变，未据此推断全部沙箱能力。
 - 官方 CLI 在独立配置加载本地 Collab 与所需服务，正常 SIGTERM 后重启复验，服务 ID、收据与台账保持，锁已释放。0.2.0-rc.2 外部 Host 的预算超时和 SIGKILL 证据仅作历史参考，本轮未重测这两种异常退出。
 
+- 追加历史邀请重放验证。旧邀请尚未加入时，重启后重放相同 cmdId，修前冷、热 side 均会自动加入。共享自动加入入口改为重验普通会话资格并将守卫传到提交边界。修后两者均返回原邀请收据、`autoJoined:false`，台账字节不变。冷、热普通分叉只补写一次加入。最终 195 项单测、2 项制品、6 项组件、20 项控制器测试和官方 CLI 重启验证通过。
+
+## Memex 离线评估（3.6）
+
+- Node 24.22.3，Memex 0.5.0。工作区类型检查和构建通过。`npm exec -w packages/dsh-memex -- vitest run --exclude '**/eval-connection-live.test.ts'` 通过 138 个文件 945 项，避开日常 Host。设 `$P` 为隔离验证目录，`MEMEX_TEST_HOST_PACKAGE="$P/bare/node_modules/@deepseek-ai/dsh/package.json" npm exec -w packages/dsh-memex -- vitest run test/eval-{production,connection}-runtime.test.ts` 使用独立官方 0.3.0-rc.1 依赖图，2/2 通过。
+- 生产评估离线执行 6 个顶层条件、8 回合、12 个裁判，覆盖退役后采集失败的同 Host 续跑。JSONL 核对提供者实现、版本、格式与物理文件。专用父关闭 Team，裁判核对直接父、树根、启动来源、实际消息和实例释放。缺少委派描述符的反例模拟 side 形态。`continuable` 记录仍可持久化，未证明外部操作者无法另行冷唤醒。认证测试采用官方 `webserver/authorize` 和 Peer，cookie 验证器为模拟实现，不覆盖真实签发流程。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

@@ -47,9 +47,12 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
     '@deepseek-ai/dsh-session-title-first-prompt-llm', '@deepseek-ai/dsh-fs-local', '@deepseek-ai/dsh-tool-fs', '@deepseek-ai/dsh-tool-subagent',
     '@deepseek-ai/dsh-working-directory', '@deepseek-ai/dsh-api-remote-access',
   ].map(load))
-  const ctx = new cordis.Context() as HostContext & Record<string, any>
+  const baseUrl = process.env.MEMEX_TEST_HOST_PACKAGE === undefined ? new URL('../package.json', import.meta.url).href : pathToFileURL(process.env.MEMEX_TEST_HOST_PACKAGE).href
+  const ctx = new cordis.Context().extend({ baseUrl }) as HostContext & Record<string, any>
   const install = async (module: any, config?: any) => { await ctx.plugin(module.default ?? module, config) }
   const calls: GenerateOptions[] = []
+  const agentErrors: string[] = []
+  ctx.on('agent/error', ({ error }) => { agentErrors.push(String((error as Error | undefined)?.message ?? error)); return undefined })
   const released = new Set<string>()
   const ownedJobs = new Map<string, string>()
   const created: any[] = []
@@ -357,9 +360,14 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
     await dispatch('eval/confirmDefaultReview', { round: plan.id, confirmation: 'I REVIEWED THE DEFAULT MODEL' }, signal)
     const resumePlan = await dispatch('eval/registerRound', { version: 'selftest-v1', tested: { provider: 'offline', model: 'tested', effort: 'high' }, judge: { provider: 'offline', model: 'judge', effort: 'high' }, maxJudgeCalls: 12 }, signal) as FixedRound
     const realFlush = ctx.sessions.flush.bind(ctx.sessions)
-    let checkpoints = 0
+    const checkpointed = new Set<string>()
     const checkpoint = vi.spyOn(ctx.sessions, 'flush').mockImplementation(async session => {
-      if (!session.header.parentSession && session.header.cwd?.startsWith(runRoot) && ++checkpoints === 2) throw new Error('offline checkpoint unavailable once')
+      const id = session.header.id
+      // Team 0.3 also flushes during startup. Fail only a collection checkpoint after retirement.
+      if (!checkpointed.has(id) && readdirSync(join(root, resumePlan.id)).some(name => name.startsWith(`retirement-${id}-`))) {
+        checkpointed.add(id)
+        if (checkpointed.size === 2) throw new Error('offline checkpoint unavailable once')
+      }
       return realFlush(session)
     })
     const judgesBeforeResumeRound = calls.filter(call => call.model === 'judge').length
@@ -382,7 +390,7 @@ it('production Host dispatch runs six real top-level conditions, eight turns and
   } catch (error) {
     // Preserve the actual isolated scene on failure rather than swapping in a
     // handwritten controller or weakening the production completion assertions.
-    throw new Error(`Real compat eval failed; isolated evidence retained at ${home}`, { cause: error })
+    throw new Error(`Offline Host eval failed; isolated evidence retained at ${home}\n${agentErrors.join('\n')}`, { cause: error })
   } finally {
     finishUnowned?.()
     detachController?.()

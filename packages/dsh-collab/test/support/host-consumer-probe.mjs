@@ -17,7 +17,7 @@ export async function apply(ctx, config) {
     clearInterval(keepalive)
     await fs.writeFile(config.closed, 'consumer closed')
   })
-  runtime = await controller(config.runtimeRoot)
+  runtime = await controller(config.runtimeRoot, undefined, { legacy: true })
   await presets(runtime)
   const { SessionId } = await moduleOf('dsh-session')
   const id = SessionId('official-consumer')

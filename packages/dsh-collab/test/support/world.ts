@@ -25,6 +25,7 @@ export async function tempRoot<T>(prefix: string, run: (root: string) => Promise
 export function hostContext(root: string) {
   const live = new Map<string, any>()
   const headers = new Map<string, Header>()
+  const treeRoots = new Map<object, object>()
   const archived: string[] = []
   const counts = { listSessions: 0, observeSession: 0, inspect: 0, resolveAgent: 0, followup: 0 }
   const followups: { id: string; message: any }[] = []
@@ -54,7 +55,13 @@ export function hostContext(root: string) {
       effects.push(dispose)
       return dispose
     },
-    agents: { get: (id: string) => live.get(id), isOwnedBy: () => false },
+    agents: { get: (id: string) => live.get(id) },
+    get: (name: string) => name === 'subagents' ? {
+      rootOf(agent: any) {
+        if (live.get(agent.id) !== agent) throw new Error('stale agent')
+        return treeRoots.get(agent) ?? agent
+      },
+    } : services.get(name),
     sessions: { get: (id: string) => live.get(id)?.session },
     sessionQuery: {
       listSessions: async () => { counts.listSessions++; if (failList) throw new Error('metadata backend unavailable'); return [...headers.values()].map(header => ({ header, live: live.has(header.id), persisted: true })) },
@@ -78,7 +85,7 @@ export function hostContext(root: string) {
     return id
   }
   return {
-    ctx, live, headers, archived, counts, followups, logs, tools, services, root,
+    ctx, live, headers, treeRoots, archived, counts, followups, logs, tools, services, root,
     session, makeAgent,
     failMetadata: (value = true) => { failList = value },
     setResolver: (next: typeof resolver) => { resolver = next },

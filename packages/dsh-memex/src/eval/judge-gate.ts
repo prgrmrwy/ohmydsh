@@ -13,25 +13,28 @@ export function judgeRuntimeContextTexts(workingDirectory?: string): string[] {
   if (workingDirectory !== undefined) texts.push(`${runtimeContextHeader}Current working directory: ${JSON.stringify(workingDirectory)}.`)
   return texts
 }
-export function verifyJudgeMessages(messages: unknown, prompt: string, workingDirectory?: string): void {
+export function verifyJudgeMessages(messages: unknown, prompt: string, parentId: string, workingDirectory?: string): void {
   if (!Array.isArray(messages)) throw new Error('Invalid judge messages')
   let prompts = 0
   for (const message of messages as { role?: string; source?: { kind?: string }; content?: { type: string; text?: string }[] }[]) {
     const kind = message.source?.kind
-    if (kind === 'user') {
-      if (message.role !== 'user' || !isDeepStrictEqual(message.content, [{ type: 'text', text: prompt }])) throw new Error('Judge prompt mismatch')
+    if (kind === 'agent-message') {
+      // The official local runtime wraps the initial task as a relay from the verified tree root (lead).
+      if (message.role !== 'user' || !isDeepStrictEqual(message.source, { kind, form: 'relay', senderSessionId: parentId })
+        || !isDeepStrictEqual(message.content, [{ type: 'text', text: 'Agent lead sent a message: ' }, { type: 'text', text: prompt }])) throw new Error('Judge prompt mismatch')
       prompts++
     } else if (kind === 'system-prompt') {
       if (message.role !== 'system' || !isDeepStrictEqual(message.content, [{ type: 'text', text: judgeSystemText }])) throw new Error('Invalid judge system text')
     } else if (kind === 'runtime-context') {
       if (message.role !== 'user' || !judgeRuntimeContextTexts(workingDirectory).some(expected => isDeepStrictEqual(message.content, [{ type: 'text', text: expected }]))) throw new Error('Invalid judge runtime context')
     } else if (kind === 'time-context') {
-      const text = message.content?.[0]?.text
-      const source = message.source as { kind?: string; form?: string; sections?: unknown }
-      // Fresh one-shot judges have no browser RPC timezone or preceding message.
+      const source = message.source as { form?: string; sections?: { text?: unknown }[] }
+      const text = source.sections?.[0]?.text
+      // A fresh judge has no browser RPC timezone or preceding message.
       const clock = /^Time sampled while preparing turn 1, step 1: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\[(?:UTC|[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+)\]\nBrowser time zone for this request: unavailable\. Ask the user to clarify otherwise-unqualified dates and times\.\nElapsed since the preceding model-visible message: unavailable\.$/
       if (message.role !== 'user' || typeof text !== 'string' || !clock.test(text) || source.form !== 'snapshot'
-        || !isDeepStrictEqual(message.content, [{ type: 'text', text }]) || !isDeepStrictEqual(source.sections, [{ name: 'time-context', text }])) throw new Error('Invalid judge time context')
+        || !isDeepStrictEqual(message.content, [{ type: 'text', text: `<system-reminder>\n${text}\n</system-reminder>` }])
+        || !isDeepStrictEqual(source.sections, [{ name: 'time-context', text }])) throw new Error('Invalid judge time context')
     } else throw new Error(`Forbidden judge message source: ${kind}`)
     if (!Array.isArray(message.content) || message.content.some(block => block.type !== 'text' || typeof block.text !== 'string')) throw new Error('Judge accepts text messages only')
   }
@@ -40,13 +43,13 @@ export function verifyJudgeMessages(messages: unknown, prompt: string, workingDi
 export interface JudgeProtocol { provider: string; model: string; effort?: string; schema: unknown; prompt: string }
 
 /** Pure predicate for the root listener; the listener must also bind exact live child/owner and loop marker. */
-export function verifyJudgeRequest(request: unknown, protocol: JudgeProtocol, workingDirectory?: string): void {
+export function verifyJudgeRequest(request: unknown, protocol: JudgeProtocol, parentId: string, workingDirectory?: string): void {
   if (!request || typeof request !== 'object') throw new Error('Invalid judge request')
   const value = request as Record<string, unknown>
   if (!Number.isSafeInteger(value.maxTokens) || (value.maxTokens as number) <= 0 || (value.maxTokens as number) > 2048) throw new Error('Judge output token limit mismatch')
   if (value.provider !== protocol.provider || value.model !== protocol.model || value.reasoningEffort !== protocol.effort) throw new Error('Judge route mismatch')
   if (value.system !== undefined) throw new Error('Judge request context mismatch')
-  verifyJudgeMessages(value.messages, protocol.prompt, workingDirectory)
+  verifyJudgeMessages(value.messages, protocol.prompt, parentId, workingDirectory)
   if (!Array.isArray(value.tools) || value.tools.length !== 1) throw new Error('Judge tool surface mismatch')
   const tool = value.tools[0] as Record<string, unknown>
   if (tool.name !== 'structured_output' || !isDeepStrictEqual(tool.parameters, protocol.schema)) throw new Error('Judge output schema mismatch')

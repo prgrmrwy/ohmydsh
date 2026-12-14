@@ -27,7 +27,7 @@ describe('工具调用者可解析为托管成员', () => {
     expect((await ops(host).overview('session-a', 's')).members['locus-a'].status).toBe('active')
   }))
 
-  for (const [index, label] of ['接入方解除绑定', 'Host 换了 agent 对象', '会话被归档', '句柄 dispose 后重新 attach'].entries()) {
+  for (const [index, label] of ['接入方解除绑定', 'Host 换了 agent 对象', '会话被归档', '句柄 dispose 后重新 attach', '来源变为 side', '树根与直接父不一致', '缺失委派来源'].entries()) {
     it(`mcaller-03：在途调用在失效后不能完成（${index + 1}. ${label}）`, () => world(async host => {
       const { L, scripted, handle } = await managedSpace(host)
       const followups = host.followups.length
@@ -41,9 +41,20 @@ describe('工具调用者可解析为托管成员', () => {
       expect(entered).toBe(2)
       let next: Scripted | undefined, replacement: any
       if (index === 0) scripted.unbind(L)
-      if (index === 1) { replacement = host.makeAgent('session-l', L.session.header); host.live.set('session-l', replacement); scripted.bind(replacement, 'loc:1') }
+      if (index === 1) {
+        replacement = host.makeAgent('session-l', L.session.header)
+        host.live.set('session-l', replacement)
+        host.treeRoots.set(replacement, host.live.get('session-a'))
+        scripted.bind(replacement, 'loc:1')
+      }
       if (index === 2) host.archived.push('session-l')
       if (index === 3) { handle.dispose(); next = scriptedAdapter(); next.bind(L, 'loc:1'); service(host).attach('pet-locus', next.adapter) }
+      if (index === 4) Object.assign(L.session.header, { origin: 'side', delegationDepth: 0 })
+      if (index === 5) {
+        host.session('other-root', { live: true })
+        host.treeRoots.set(L, host.live.get('other-root'))
+      }
+      if (index === 6) delete L.session.header.origin
       g.release()
       expect(JSON.stringify(await send)).toBe('{"error":{"code":"COLLAB_CALLER_UNAVAILABLE"}}')
       expect(await read).toEqual(UNAVAILABLE)

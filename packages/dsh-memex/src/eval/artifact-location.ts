@@ -12,9 +12,13 @@ import { isAbsolute, join } from 'node:path'
  * (unchanged `--<readable>--` layout, `~XXXX` escapes, 251-char cap), encodeSegment :858 (identity
  * for the `session-[A-Za-z0-9-]+` ids admitted below), sessionDir :919, generationLogFilename :766
  * (`session.v4.jsonl` + `.zstd` for zstd) via dsh-session-format/lib/index.js sessionFormatLogFilename :472,
- * and dsh-session/lib/index.js SESSION_FORMAT_VERSION = 4 :56. Re-audit these before adding any later version.
+ * and dsh-session/lib/index.js SESSION_FORMAT_VERSION = 4 :56.
+ * For 0.3.0-rc.1, dsh-session-persistence-jsonl/src/format.ts still uses this
+ * project key, segment encoding and v4 layout. Its stat() reports the selected
+ * generation, which the Host reader checks against this expected path.
  */
-const AUDITED_JSONL_VERSIONS: ReadonlySet<string> = new Set(['0.2.0-rc.2', '0.2.1-rc.5', '0.2.2-rc.1'])
+export const AUDITED_HOST_JSONL_VERSIONS: ReadonlySet<string> = new Set(['0.3.0-rc.1'])
+const AUDITED_JSONL_VERSIONS: ReadonlySet<string> = new Set(['0.2.0-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', ...AUDITED_HOST_JSONL_VERSIONS])
 
 /** Pinned JSONL projectKey layout. */
 export function locateRegisteredArtifact(config: EvidenceBackend, session: { id: string; cwd: string }): { path: string; encoding: 'zstd' | 'jsonl' } {

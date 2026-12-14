@@ -18,7 +18,7 @@ export function gate() {
  */
 export function scriptedAdapter(options: { owns?: boolean } = {}) {
   const owned = new Set<string>()
-  const bound = new Map<unknown, string>()
+  const bound = new Map<unknown, string | { address: string; parentSessionId: string }>()
   const held = new Set<string>()
   const presence = new Map<string, string>()
   const calls = { resolveCaller: 0, claim: 0, presence: 0, deliver: 0 }
@@ -35,8 +35,12 @@ export function scriptedAdapter(options: { owns?: boolean } = {}) {
   }
   return {
     adapter, bound, held, owned, presence, calls, deliveries, hooks,
-    bind(agent: unknown, address: string) { bound.set(agent, address); held.add(address) },
-    unbind(agent: unknown) { const address = bound.get(agent); bound.delete(agent); if (address) held.delete(address) },
+    bind(agent: unknown, address: string, parentSessionId = 'session-a') { bound.set(agent, { address, parentSessionId }); held.add(address) },
+    unbind(agent: unknown) {
+      const claim = bound.get(agent)
+      bound.delete(agent)
+      if (claim) held.delete(typeof claim === 'string' ? claim : claim.address)
+    },
   }
 }
 export type Scripted = ReturnType<typeof scriptedAdapter>
@@ -89,6 +93,7 @@ export async function managedSpace(host: Host, options: WorldOptions & { admit?:
   const allowed = await call(host, 'session-a', 'collab_space', { action: 'allow_manager', spaceId: 's', cmdId: 'allow-1', channel: 'pet-locus' })
   if (allowed.error) throw new Error(`allow_manager failed: ${JSON.stringify(allowed)}`)
   const L = host.live.get('session-l')
+  host.treeRoots.set(L, host.live.get('session-a'))
   scripted.bind(L, 'loc:1')
   if (admit) {
     const admitted = await handle.admit('s', 'adm-1', { name: 'locus-a', address: 'loc:1' })

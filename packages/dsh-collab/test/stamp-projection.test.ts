@@ -27,7 +27,7 @@ function petAdapter(options: { visible?: boolean } = {}) {
     holds(address: string) { return held.has(address) },
     async presence() { await hooks.presence?.(); return 'reachable' },
     async deliver() {},
-    resolveCaller(agent: unknown) { return bound.has(agent) ? { address: ADDRESS, stamp: bound.get(agent) } : undefined },
+    resolveCaller(agent: unknown) { return bound.has(agent) ? { address: ADDRESS, parentSessionId: 'session-a', stamp: bound.get(agent) } : undefined },
   }
   if (options.visible !== false) adapter.visible = (stamp: any, subject: any) => {
     const mine = stamp.pet.locusId
@@ -56,6 +56,8 @@ async function locusSpace(host: Host, options: { visible?: boolean } = {}) {
   const admitted = await handle.admit('s', 'adm-pet', { name: 'pet', address: ADDRESS })
   if ('error' in admitted) throw new Error(JSON.stringify(admitted))
   const L = host.live.get('session-l'), M = host.live.get('session-m')
+  host.treeRoots.set(L, A)
+  host.treeRoots.set(M, A)
   pet.bound.set(L, stampOf('a')); pet.bound.set(M, stampOf('b'))
   await settle()
   const kernel: any = captured.seen.host!.service

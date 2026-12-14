@@ -290,6 +290,7 @@ describe('接入方以真实调用会话执行带附加数据的命令', () => {
     expect(first.error).toBeUndefined()
     host.session('session-l2', { live: true, header: SUBAGENT })
     const L2 = host.live.get('session-l2')
+    host.treeRoots.set(L2, host.live.get('session-a'))
     scripted.bind(L2, 'loc:2')
     expect((await handle.rebind('s', 'rb-1', { member: 'locus-a', address: 'loc:2' })).error).toBeUndefined()
     scripted.unbind(L)

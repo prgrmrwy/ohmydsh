@@ -11,8 +11,8 @@ import { startHostEvalTracking } from './runtime-tracking.js'
 import { createRegisteredRoundJudge } from './registered-judge.js'
 import { createManagedRoundExecution } from './managed-round.js'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
-import { resolve } from 'node:path'
 import { buildOfflineReport } from './offline-report.js'
+import { inspectHostEvidenceBackend } from './host-reader.js'
 
 export interface HostEvalOptions {
   /** Live Host resolver; the judge parent route is verified against it, never reconstructed. */
@@ -56,24 +56,20 @@ export function createHostEvalDispatch(ctx: Context, root = join(homedir(), '.ds
 
   const executions = new Map<string, ReturnType<typeof createManagedRoundExecution>>()
   const inputs = new Map<string, import('./managed-round.js').ManagedRoundInput>()
-  const backends = new Map<string, { name: string; version: string; root: string; compression: string }>()
   const original = <T extends object>(value: T): T => (value as T & { [key: symbol]: T })[symbols.original] ?? value
   const routingPorts = new WeakMap<object, (operation: 'state' | 'setMode', payload: unknown) => Promise<unknown>>()
   const execute = async (plan: import('./round.js').FixedRound, signal: AbortSignal, resume: boolean) => {
     if (!options.scopes) throw new Error('Host scope resolver unavailable')
     const controller = ctx.get('sessionController') as SessionController | undefined
     const routing = ctx.get('autoModelRouting' as never) as { call(operation: 'state' | 'setMode', payload: unknown): Promise<unknown> } | undefined
-    const persistence = ctx.get('sessionPersistence')
-    const config = persistence && 'config' in persistence ? persistence.config as { root?: unknown; compression?: unknown } : undefined
-    if (!controller || !routing || persistence?.name !== 'session-persistence-jsonl' || typeof config?.root !== 'string'
-      || !['zstd', 'none'].includes(String(config.compression ?? 'zstd'))) throw new Error('Required eval Host controller/routing/evidence service unavailable')
+    if (!controller || !routing) throw new Error('Required eval Host controller/routing/evidence service unavailable')
     for (const name of ['agents', 'jobs', 'subagents', 'workspaceRegistry', 'agentPresets']) if (!ctx.get(name as never)) throw new Error(`Required eval Host ${name} service unavailable`)
+    const backend = await inspectHostEvidenceBackend(ctx)
+    const previous = inputs.get(plan.id)?.backend
+    if (previous && (previous.instance !== backend.instance || previous.version !== backend.version
+      || previous.root !== backend.root || previous.compression !== backend.compression)) throw new Error('Host evidence backend changed; resume refused')
     let routingPort = routingPorts.get(original(routing))
     if (!routingPort) { routingPort = routing.call.bind(routing); routingPorts.set(original(routing), routingPort) }
-    const actualBackend = { name: persistence.name, version: '0.2.0-rc.2', root: resolve(config.root), compression: String(config.compression ?? 'zstd') }
-    let backend = backends.get(plan.id)
-    if (!backend) { backend = actualBackend; backends.set(plan.id, backend) }
-    if (JSON.stringify(backend) !== JSON.stringify(actualBackend)) throw new Error('Host evidence backend changed; resume refused')
     let execution = executions.get(plan.id)
     if (!execution) {
       if (resume) throw new Error('Continuous same-Host execution unavailable; resume refused')
@@ -83,7 +79,7 @@ export function createHostEvalDispatch(ctx: Context, root = join(homedir(), '.ds
       scopes: options.scopes as ScopeService, controller, routing: routingPort, backend }
     let retained = inputs.get(plan.id)
     if (!retained) { retained = input; inputs.set(plan.id, retained) }
-    if (original(retained.controller) !== original(controller) || retained.scopes !== options.scopes || retained.routing !== routingPort || retained.backend !== backend) throw new Error('Host execution services changed; resume refused')
+    if (original(retained.controller) !== original(controller) || retained.scopes !== options.scopes || retained.routing !== routingPort) throw new Error('Host execution services changed; resume refused')
     const outcomes = await (resume ? execution.resume(retained, signal) : execution.run(retained, signal))
     return { outcomes, evidenceComplete: buildOfflineReport(root, plan.id).exitCode === 0 }
   }

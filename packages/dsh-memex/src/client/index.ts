@@ -11,6 +11,7 @@
  * @module dsh-memex/client
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { JSX } from 'react'
 // Type-only: brings the ctx.slots Context merge (0.1.2: dsh-client-ui-renderer).
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only merges: ctx.locale (dsh-client-locale) and ctx.connection

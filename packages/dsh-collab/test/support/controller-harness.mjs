@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { cp, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 
 // Test runners choose exactly ONE isolated runtime graph for the whole process.
 const deps = createRequire(process.env.DSH_COLLAB_DEPENDENCY_ROOT
   ? join(process.env.DSH_COLLAB_DEPENDENCY_ROOT, 'package.json')
-  : new URL('../../../../spike/collab-components/package.json', import.meta.url))
+  : import.meta.url)
+const runtimeModules = join(dirname(deps.resolve('@deepseek-ai/dsh-session/package.json')), '../..')
 export function moduleUrl(name) { return pathToFileURL(deps.resolve(`@deepseek-ai/${name}`)).href }
+
+export async function consumerPlugin(root) {
+  const deployment = await mkdtemp(join(root, 'deployment-'))
+  await cp(new URL('../../lib/', import.meta.url), join(deployment, 'lib'), { recursive: true })
+  await writeFile(join(deployment, 'package.json'), '{"type":"module"}')
+  await symlink(runtimeModules, join(deployment, 'node_modules'), 'dir')
+  return import(pathToFileURL(join(deployment, 'lib', 'index.js')).href)
+}
 export async function moduleOf(name) { return import(moduleUrl(name)) }
 const { Context } = await moduleOf('cordis')
 const { default: Loader } = await moduleOf('cordis-plugin-loader')
@@ -44,16 +54,29 @@ async function install(ctx, name, config = {}) {
   const fiber = ctx.plugin(mod.default ?? mod, config)
   await fiber.inertia
 }
-export async function controller(root, onCreated) {
+export async function executeTool(ctx, { callId, name, arguments: args, agent, signal }) {
+  const { results } = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: ToolCallId(callId), name, arguments: JSON.stringify(args) }], agent, signal,
+  })
+  return results[0].result
+}
+
+export async function controller(root, onCreated, { legacy = false } = {}) {
   const ctx = new Context()
   try {
     await ctx.plugin(Loader, { baseUrl: pathToFileURL(`${root}/`).href })
     await ctx.plugin(LlmRuntime)
-    for (const name of ['dsh-session', 'dsh-session-projection']) await install(ctx, name)
+    await install(ctx, legacy ? 'dsh-session' : 'dsh-session-store')
+    await install(ctx, 'dsh-session-projection')
     await install(ctx, 'dsh-system-prompt', { persona: '' })
     for (const name of ['dsh-tools', 'dsh-agent']) await install(ctx, name)
     await install(ctx, 'dsh-session-persistence-jsonl', { root: join(root, 'sessions'), compression: 'none' })
-    await install(ctx, 'dsh-agent-loop', { agents: [] })
+    if (!legacy) {
+      await install(ctx, 'dsh-session-data-persisted')
+      await install(ctx, 'dsh-tool-registry-native')
+    }
+    await install(ctx, 'dsh-agent-loop', legacy ? { agents: [] } : {})
+    assert.ok(ctx.agentLoop, 'real AgentLoop was activated')
     const adapter = new Scripted()
     ctx.llm.registerAdapter(['scripted'], adapter)
     await install(ctx, 'dsh-agent-default-model', { provider: 'scripted', model: 'scripted' })
@@ -65,6 +88,7 @@ export async function controller(root, onCreated) {
     await install(ctx, 'dsh-client-file-upload')
     await install(ctx, 'dsh-sandbox-policy', { mode: 'danger-full-access', workspaceRoot: root })
     await install(ctx, 'dsh-fs-sandbox', { cwd: root })
+    if (!legacy) await install(ctx, 'dsh-working-directory', { defaultDirectory: root })
     await install(ctx, 'dsh-user-approval', { policy: 'ask' })
     await install(ctx, 'dsh-tool-fs')
     await install(ctx, 'dsh-subprocess-local')
@@ -79,7 +103,15 @@ export async function controller(root, onCreated) {
     await install(ctx, 'dsh-storage-domain', { backend: 'sqlite' })
     await install(ctx, 'dsh-workspace')
     await install(ctx, 'dsh-agent-preset-registry', { default: 'P1' })
-    await install(ctx, 'dsh-api-session-controller', { nativeOpen: false })
+    if (!legacy) {
+      await install(ctx, 'dsh-api-remote-access')
+      await install(ctx, 'dsh-api-gateway')
+    }
+    await install(ctx, 'dsh-api-session-controller', legacy ? { nativeOpen: false } : {})
+    if (!legacy) {
+      await install(ctx, 'dsh-subagent')
+      await install(ctx, 'dsh-subagent-spawn-in-process')
+    }
     assert.ok(ctx.sessionController, 'real SessionController was activated')
     ctx.componentAdapter = adapter
     if (onCreated) ctx.on('agent/created', onCreated)

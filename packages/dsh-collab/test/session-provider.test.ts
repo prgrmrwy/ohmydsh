@@ -8,7 +8,8 @@ function fixture() {
   const calls: any[] = []
   let resolve = async (id: string) => ({ agent: live.get(id) })
   const ctx: any = {
-    agents: { get: (id: string) => live.get(id), isOwnedBy: () => false },
+    agents: { get: (id: string) => live.get(id) },
+    get: () => undefined,
     sessions: { get: (id: string) => live.get(id)?.session },
     sessionQuery: { listSessions: async () => [...headers.values()].map(header => ({ header, live: false, persisted: true })), observeSession() { throw new Error('no content reads') } },
     workspaceRegistry: { archivedSessionIds: archived },
@@ -35,13 +36,19 @@ describe('exact session trust and delivery', () => {
       const managed = f.agent('a', extra)
       f.live.set('a', managed)
       f.live.set('parent', f.agent('parent'))
-      f.ctx.agents.isOwnedBy = () => true
+      f.ctx.get = () => ({ rootOf: () => f.live.get('parent') })
       expect(() => f.access.caller({ agent: managed })).toThrow('COLLAB_CALLER_UNAVAILABLE')
     }
     f.live.set('a', f.a)
-    f.ctx.agents.isOwnedBy = () => false
+    f.ctx.get = () => undefined
     f.archived.push('a')
     expect(() => f.access.caller({ agent: f.a })).toThrow('COLLAB_CALLER_UNAVAILABLE')
+  })
+  it('ordinary final guard rejects a session now classified as side', () => {
+    const f = fixture()
+    const caller = f.access.caller({ agent: f.a })
+    f.a.session.header.origin = 'side'
+    expect(caller.guard()).toBe(false)
   })
   it('session-registry: unregistered, removed and replaced caller handles are rejected', () => {
     const f = fixture()
@@ -499,6 +506,55 @@ describe('member trust', () => {
     const after = (await records(host, 's'))
     expect(after.flatMap(r => r.events).filter((e: any) => e.type !== 'dispatch/completed' && (e.type === 'member/joined' || e.type === 'member/invited')).map((e: any) => e.type)).toEqual(['member/joined', 'member/invited', 'member/joined'])
     expect(after.slice(before!.toString().trim().split('\n').length).every((r: any) => r.events.length === 0)).toBe(true)
+  }))
+  it.each([
+    { target: 'side', live: false },
+    { target: 'side', live: true },
+    { target: '普通分叉', live: false },
+    { target: '普通分叉', live: true },
+  ])('trust-replay：历史邀请重放核验 $target（live=$live）', ({ target, live }) => tempRoot('collab-trust-replay-', async root => {
+    const parentSession = 'session-a'
+    const legacy = hostContext(root)
+    legacy.session('session-a', { live: true })
+    legacy.session('session-b', { live: true, header: { parentSession } })
+    await start(legacy, { extra: { memberTrust: false } })
+    let invited
+    try {
+      const op = ops(legacy)
+      await op.create('session-a', 's', 'a')
+      invited = await op.invite('session-a', 's', 'b', 'session-b', 'inv-legacy')
+      expect(invited).toEqual({ seq: 2, spaceId: 's' })
+      expect((await op.overview('session-a', 's')).members.b.status).toBe('invited')
+      await settle()
+    } finally { await legacy.stop() }
+
+    const host = hostContext(root)
+    const side = target === 'side'
+    host.session('session-a', { live: true })
+    host.session('session-b', { live, header: { parentSession, ...(side ? { origin: 'side' } : {}) } })
+    await start(host)
+    try {
+      const op = ops(host)
+      const before = await bytes(ledger(host, 's'))
+      const replay = () => op.invite('session-a', 's', 'b', 'session-b', 'inv-legacy')
+      expect.soft(await replay()).toEqual({ ...invited, autoJoined: !side })
+      expect.soft((await op.overview('session-a', 's')).members.b.status).toBe(side ? 'invited' : 'active')
+      const after = await bytes(ledger(host, 's'))
+      if (side) {
+        expect.soft(after?.equals(before!)).toBe(true)
+        if (live) {
+          expect(await codeOf(op.join('session-b', 's'))).toBe('COLLAB_CALLER_UNAVAILABLE')
+          expect(await codeOf(op.setStatus('session-b', 's', 'side write'))).toBe('COLLAB_CALLER_UNAVAILABLE')
+        }
+      } else {
+        const commands = (await records(host, 's')).filter(r => r.kind === 'command' && r.seq > invited.seq)
+        expect(commands.map(r => r.receipt.cmdId)).toEqual(['dsh-collab:auto-join'])
+      }
+      expect.soft(await replay()).toEqual({ ...invited, autoJoined: !side })
+      expect(await bytes(ledger(host, 's'))).toEqual(after)
+      expect(host.counts.resolveAgent).toBe(0)
+      expect(host.followups).toEqual([])
+    } finally { await host.stop() }
   }))
   it('trust-03：已拒绝的邀请不被代为加入', () => world(async host => {
     host.session('session-a', { live: true }); host.session('session-b', { live: true })

@@ -4,12 +4,12 @@ import type { ScopeService } from '../scope/types.js'
 import type { EvalAttempt } from './routing.js'
 import type { EvalLedger } from './ledger.js'
 import type { RetirementTracking } from './host-retirer.js'
-import type { EvidenceBackend } from './artifact-location.js'
+import type { HostEvidenceBackend } from './host-reader.js'
 import type { EvalBridgeOptions } from './host.js'
 export interface HostItemInput {
   root: string; round: string; item: string; session: string; attempt: EvalAttempt; ledger: EvalLedger; scopes: ScopeService;
   controller: SessionController; routing(operation: 'state' | 'setMode', payload: unknown): Promise<unknown>;
-  tracking: RetirementTracking; backend: EvidenceBackend; judge: EvalBridgeOptions['judge'];
+  tracking: RetirementTracking; backend: HostEvidenceBackend; judge: EvalBridgeOptions['judge'];
   lifecycle?(stage: 'execute' | 'retired' | 'collect' | 'score'): void;
 }
 import { join, sep } from 'node:path'

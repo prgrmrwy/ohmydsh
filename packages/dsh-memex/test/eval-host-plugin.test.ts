@@ -1,10 +1,12 @@
+import { Context } from '@deepseek-ai/cordis'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 const f = vi.hoisted(() => ({ calls: [] as string[], judgeFails: false }))
 vi.mock('../src/eval/managed-round.js', () => ({ createManagedRoundExecution: () => ({ run: async (input: any, signal: AbortSignal) => {
-  f.calls.push('managed-round'); expect(input.controller).toBeDefined(); expect(input.routing).toBeTypeOf('function'); expect(input.backend.root).toBe('/stored'); expect(input.scopes).toBeDefined(); expect(signal.aborted).toBe(false); return { completed: true }
+  f.calls.push('managed-round'); expect(input.controller).toBeDefined(); expect(input.routing).toBeTypeOf('function'); expect(input.backend.root).toMatch(/eval-host-backend-/); expect(input.backend.compression).toBe('none'); expect(input.scopes).toBeDefined(); expect(signal.aborted).toBe(false); return { completed: true }
 }, resume: async () => { f.calls.push('resume-round'); return {} } }) }))
 vi.mock('../src/eval/offline-report.js', () => ({ buildOfflineReport: () => ({ exitCode: 0 }) }))
 vi.mock('../src/eval/runtime-tracking.js', () => ({ startHostEvalTracking: () => { f.calls.push('track'); return { owners: new Set(), healthy: () => true, settleJobs: async () => { f.calls.push('settle') } } } }))
@@ -25,11 +27,21 @@ const full = { agentDefaultModel: { currentSelection: () => ({ provider: 'mock',
 
 it('assembles the production fixed runner exclusively from trusted Host services', async () => {
   f.calls.length = 0
-  const { dispatch } = host({ ...full, sessionController: {}, autoModelRouting: { call: async () => ({ mode: 'MANUAL' }) }, sessionPersistence: { name: 'session-persistence-jsonl', config: { root: '/stored', compression: 'none' } }, agents: {}, jobs: {}, subagents: {}, workspaceRegistry: {}, agentPresets: {} })
-  const signal = new AbortController().signal
-  const round = await dispatch('eval/registerRound', registration, signal) as { id: string }
-  expect(await dispatch('eval/runRound', { round: round.id, requestId: 'production' }, signal)).toEqual({ outcomes: { completed: true }, evidenceComplete: true })
-  expect(f.calls).toEqual(['managed-round'])
+  const ctx = new Context()
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'eval-host-backend-'))
+  try {
+    await ctx.plugin(JsonlPersistence, { root, compression: 'none' })
+    const services = { ...full, sessionController: {}, autoModelRouting: { call: async () => ({ mode: 'MANUAL' }) }, agents: {}, jobs: {}, subagents: {}, workspaceRegistry: {}, agentPresets: {} }
+    const signal = new AbortController().signal
+    const fake = host({ ...services, sessionPersistence: { name: 'sessionPersistence', config: { root, compression: 'none' } } })
+    const rejected = await fake.dispatch('eval/registerRound', registration, signal) as { id: string }
+    await expect(fake.dispatch('eval/runRound', { round: rejected.id, requestId: 'refuse-lookalike' }, signal)).rejects.toThrow(/backend mismatch/)
+    expect(f.calls).toEqual([])
+    const { dispatch } = host({ ...services, sessionPersistence: ctx.sessionPersistence })
+    const round = await dispatch('eval/registerRound', registration, signal) as { id: string }
+    expect(await dispatch('eval/runRound', { round: round.id, requestId: 'production' }, signal)).toEqual({ outcomes: { completed: true }, evidenceComplete: true })
+    expect(f.calls).toEqual(['managed-round'])
+  } finally { await ctx.fiber.dispose() }
 })
 
 it('missing execution services fail before subscribing or creating a judge parent', async () => {

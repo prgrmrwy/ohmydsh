@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { controller, presets, moduleOf } from './support/controller-harness.mjs'
+import { consumerPlugin, controller, executeTool, presets, moduleOf } from './support/controller-harness.mjs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises'
@@ -33,7 +33,7 @@ test('controller-cold: current P2 projection mounts real tools after checkpoint 
     setApprovalPolicy(resolved.agent.session, 'never')
     const target = join(cwd, 'protected.txt')
     await writeFile(target, 'unchanged', 'utf8')
-    const before = await writer.tools.execute({ callId: 'before-write', name: 'write', arguments: { file_path: target, content: 'forbidden' }, agent: resolved.agent, signal: AbortSignal.timeout(5000) })
+    const before = await executeTool(writer, { callId: 'before-write', name: 'write', arguments: { file_path: target, content: 'forbidden' }, agent: resolved.agent, signal: AbortSignal.timeout(5000) })
     assert.equal(before.isError, true)
     assert.ok(JSON.stringify(before).includes('read-only'), JSON.stringify(before))
     assert.equal(await readFile(target, 'utf8'), 'unchanged')
@@ -54,21 +54,21 @@ test('controller-cold: current P2 projection mounts real tools after checkpoint 
     const pluginHandle = reader.plugin(consumer, { dataDir: join(root, 'cold-collab-data'), allowedSessionIds: [id] })
     await pluginHandle.inertia
     assert.equal(pluginHandle.state, 2)
-    const status = await reader.tools.execute({ callId: 'cold-discovery', name: 'collab_status', arguments: {}, agent, signal: AbortSignal.timeout(5000) })
+    const status = await executeTool(reader, { callId: 'cold-discovery', name: 'collab_status', arguments: {}, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!status.isError && !status.value.error, JSON.stringify(status))
     assert.deepEqual(status.value.contacts, [], 'caller itself is never listed as a contact')
     assert.equal(reader.sandboxPolicy.resolve({ session: agent.session }).mode, 'read-only')
     assert.equal(reader.approval.effectivePolicy(agent.session), 'never')
     const target = join(cwd, 'protected.txt')
-    const denied = await reader.tools.execute({ callId: 'after-write', name: 'write', arguments: { file_path: target, content: 'forbidden' }, agent, signal: AbortSignal.timeout(5000) })
+    const denied = await executeTool(reader, { callId: 'after-write', name: 'write', arguments: { file_path: target, content: 'forbidden' }, agent, signal: AbortSignal.timeout(5000) })
     assert.equal(denied.isError, true)
     assert.ok(JSON.stringify(denied).includes('read-only'), JSON.stringify(denied))
     assert.equal(await readFile(target, 'utf8'), 'unchanged')
-    const bashDenied = await reader.tools.execute({ callId: 'after-bash', name: 'bash', arguments: { command: `printf forbidden > protected.txt`, workdir: cwd, description: 'Probe isolated read-only shell write' }, agent, signal: AbortSignal.timeout(5000) })
+    const bashDenied = await executeTool(reader, { callId: 'after-bash', name: 'bash', arguments: { command: `printf forbidden > protected.txt`, workdir: cwd, description: 'Probe isolated read-only shell write' }, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!bashDenied.isError, JSON.stringify(bashDenied))
     assert.equal(bashDenied.value.sandbox.mode, 'read-only')
     assert.equal(bashDenied.value.sandbox.denied, true)
-    assert.equal(bashDenied.value.sandbox.enforcement, 'full')
+    assert.ok(['full', 'partial'].includes(bashDenied.value.sandbox.enforcement), JSON.stringify(bashDenied.value.sandbox))
     assert.ok(!bashDenied.value.sandbox.runnerFailed)
     assert.equal(bashDenied.value.kind, 'foreground')
     assert.equal(Number.isInteger(bashDenied.value.exitCode), true)
@@ -76,18 +76,19 @@ test('controller-cold: current P2 projection mounts real tools after checkpoint 
     assert.equal(bashDenied.value.timedOut, false)
     assert.equal(bashDenied.value.aborted, false)
     assert.equal(bashDenied.value.signal, null)
-    const bashAllowed = await reader.tools.execute({ callId: 'after-bash-read', name: 'bash', arguments: { command: 'pwd', description: 'Probe restored session default working directory' }, agent, signal: AbortSignal.timeout(5000) })
+    const bashAllowed = await executeTool(reader, { callId: 'after-bash-read', name: 'bash', arguments: { command: 'pwd', description: 'Probe restored session default working directory' }, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!bashAllowed.isError, JSON.stringify(bashAllowed))
     assert.equal(bashAllowed.value.exitCode, 0)
     assert.equal(bashAllowed.value.stdout.text.trim(), cwd)
     assert.equal(bashAllowed.value.sandbox.mode, 'read-only')
     assert.equal(bashAllowed.value.sandbox.denied, false)
-    assert.equal(bashAllowed.value.sandbox.enforcement, 'full')
+    assert.equal(bashAllowed.value.sandbox.enforcement, bashDenied.value.sandbox.enforcement)
+    console.log(JSON.stringify({ case: 'controller-cold', shellEnforcement: bashDenied.value.sandbox.enforcement }))
     assert.equal(await readFile(target, 'utf8'), 'unchanged', 'real shell sandbox did not mutate the file')
-    const allowed = await reader.tools.execute({ callId: 'after-read', name: 'read', arguments: { file_path: target }, agent, signal: AbortSignal.timeout(5000) })
+    const allowed = await executeTool(reader, { callId: 'after-read', name: 'read', arguments: { file_path: target }, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!allowed.isError, JSON.stringify(allowed))
     assert.ok(JSON.stringify(allowed).includes('unchanged'))
-    const relative = await reader.tools.execute({ callId: 'after-relative-read', name: 'read', arguments: { file_path: 'cwd-proof.txt' }, agent, signal: AbortSignal.timeout(5000) })
+    const relative = await executeTool(reader, { callId: 'after-relative-read', name: 'read', arguments: { file_path: 'cwd-proof.txt' }, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!relative.isError, JSON.stringify(relative))
     assert.ok(JSON.stringify(relative).includes('workspace-b'), JSON.stringify(relative))
     assert.ok(!JSON.stringify(relative).includes('wrong-root'))
@@ -192,7 +193,7 @@ test('controller-worktree: real recovery and guard hook is restored at cold Agen
     const fiber = reader.plugin(consumer, { dataDir: join(home, 'worktree-ledger'), allowedSessionIds: [id, senderId] })
     await fiber.inertia; assert.equal(fiber.state, 2)
     const collaborate = async (name, args) => {
-      const result = await reader.tools.execute({ callId: name, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
+      const result = await executeTool(reader, { callId: name, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
       assert.ok(!result.isError && !result.value.error, JSON.stringify(result)); return result.value
     }
     await collaborate('collab_space', { action: 'create', spaceId: 'guard', cmdId: 'create', name: 'a' })
@@ -211,7 +212,7 @@ test('controller-worktree: real recovery and guard hook is restored at cold Agen
     assert.ok(agent)
     await agent.whenIdle()
     assert.ok(observed.some(e => e.id === id && e.source === 'resume'))
-    const call = (agent, name, args) => reader.tools.execute({ callId: `guard-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
+    const call = (agent, name, args) => executeTool(reader, { callId: `guard-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
     const inside = await call(agent, 'read', { file_path: join(wt, 'proof.txt') })
     assert.ok(!inside.isError, JSON.stringify(inside))
     const outside = await call(agent, 'read', { file_path: join(repo, 'proof.txt') })
@@ -233,16 +234,6 @@ test('controller-worktree: real recovery and guard hook is restored at cold Agen
   } finally { await reader.fiber.dispose() }
 })
 
-async function consumerPlugin(root) {
-  // Resolve all DSH runtime imports from ONE graph's private scope identities.
-  const { cp, symlink, mkdtemp } = await import('node:fs/promises')
-  const deployment = await mkdtemp(join(root, 'deployment-'))
-  await cp(new URL('../lib/', import.meta.url), join(deployment, 'lib'), { recursive: true })
-  await writeFile(join(deployment, 'package.json'), '{"type":"module"}')
-  await symlink(new URL('../../../spike/collab-components/node_modules', import.meta.url).pathname, join(deployment, 'node_modules'), 'dir')
-  return import(pathToFileURL(join(deployment, 'lib', 'index.js')).href)
-}
-
 test('consumer-integration: actual bundled tools share ledger across sessions and revoke on dispose', { timeout: 15000 }, async () => {
   const root = join(home, 'consumer')
   const cwdA = join(root, 'workspace-a'), cwdB = join(root, 'workspace-b')
@@ -262,7 +253,7 @@ test('consumer-integration: actual bundled tools share ledger across sessions an
     await handle.inertia
     assert.equal(handle.state, 2, 'consumer fiber active')
     const call = async (agent, name, args) => {
-      const result = await ctx.tools.execute({ callId: `consumer-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
+      const result = await executeTool(ctx, { callId: `consumer-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
       assert.ok(!result.isError, JSON.stringify(result))
       return result.value
     }
@@ -302,7 +293,7 @@ test('consumer-integration: actual bundled tools share ledger across sessions an
     assert.deepEqual(await businessRecords(), beforeDecision)
     assert.equal(b.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'plugin:dsh-collab').length, received)
     // Human decisions were removed: the tool is gone and a fresh deciders field is refused by the kernel.
-    assert.equal((await ctx.tools.execute({ callId: 'decision', name: 'collab_request_decision', arguments: { spaceId: 'shared', cmdId: 'decision', itemId: 'item', options: ['yes', 'no'] }, agent: a, signal: AbortSignal.timeout(5000) })).isError, true)
+    assert.equal((await executeTool(ctx, { callId: 'decision', name: 'collab_request_decision', arguments: { spaceId: 'shared', cmdId: 'decision', itemId: 'item', options: ['yes', 'no'] }, agent: a, signal: AbortSignal.timeout(5000) })).isError, true)
     assert.equal((await call(a, 'collab_create_item', { spaceId: 'shared', cmdId: 'item-decider', itemId: 'item-2', kind: 'other', title: 'T', body: 'B', requiredAcks: [], deciders: ['b'] })).error.code, 'COLLAB_BAD_ITEM')
     assert.deepEqual(await businessRecords(), beforeDecision)
     const afterDecision = await call(a, 'collab_read', { view: 'overview', spaceId: 'shared' })
@@ -319,7 +310,7 @@ test('consumer-integration: actual bundled tools share ledger across sessions an
     const before = await readFile(log)
     await handle.dispose()
     assert.deepEqual(await readFile(log), before)
-    const after = await ctx.tools.execute({ callId: 'removed', name: 'collab_read', arguments: { view: 'overview', spaceId: 'shared' }, agent: a, signal: AbortSignal.timeout(5000) })
+    const after = await executeTool(ctx, { callId: 'removed', name: 'collab_read', arguments: { view: 'overview', spaceId: 'shared' }, agent: a, signal: AbortSignal.timeout(5000) })
     assert.equal(after.isError, true)
     await ctx.fiber.dispose()
     ctx = await controller(root)
@@ -329,7 +320,7 @@ test('consumer-integration: actual bundled tools share ledger across sessions an
     assert.equal(restarted.state, 2)
     const restored = (await ctx.sessionController.resolveAgent(ids[1])).agent
     assert.ok(restored)
-    const reopened = await ctx.tools.execute({ callId: 'reopened', name: 'collab_read', arguments: { view: 'overview', spaceId: 'shared' }, agent: restored, signal: AbortSignal.timeout(5000) })
+    const reopened = await executeTool(ctx, { callId: 'reopened', name: 'collab_read', arguments: { view: 'overview', spaceId: 'shared' }, agent: restored, signal: AbortSignal.timeout(5000) })
     assert.ok(!reopened.isError, JSON.stringify(reopened))
     assert.equal(reopened.value.serviceId, state.serviceId)
     assert.equal(reopened.value.items.item.acks.b, 1)
@@ -365,7 +356,7 @@ test('cold-01：冷恢复保留真实工具装配', { timeout: 15000 }, async ()
     assert.ok(sender)
     assert.equal(reader.agents.get(ids[1]), undefined)
     const call = async (name, args) => {
-      const result = await reader.tools.execute({ callId: `cold-${name}`, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
+      const result = await executeTool(reader, { callId: `cold-${name}`, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
       assert.ok(!result.isError, JSON.stringify(result)); assert.ok(!result.value.error, JSON.stringify(result.value)); return result.value
     }
     const listed = await call('collab_status', {})
@@ -409,19 +400,19 @@ test('cold-01：冷恢复保留真实工具装配', { timeout: 15000 }, async ()
     assert.equal(reader.approval.effectivePolicy(target.session), 'never')
     const protectedFile = join(cwd, 'consumer-protected.txt')
     await writeFile(protectedFile, 'unchanged')
-    const denied = await reader.tools.execute({ callId: 'consumer-cold-write', name: 'write', arguments: { file_path: protectedFile, content: 'forbidden' }, agent: target, signal: AbortSignal.timeout(5000) })
+    const denied = await executeTool(reader, { callId: 'consumer-cold-write', name: 'write', arguments: { file_path: protectedFile, content: 'forbidden' }, agent: target, signal: AbortSignal.timeout(5000) })
     assert.equal(denied.isError, true)
     assert.ok(JSON.stringify(denied).includes('read-only'), JSON.stringify(denied))
     assert.equal(await readFile(protectedFile, 'utf8'), 'unchanged')
-    const allowed = await reader.tools.execute({ callId: 'consumer-cold-read', name: 'read', arguments: { file_path: protectedFile }, agent: target, signal: AbortSignal.timeout(5000) })
+    const allowed = await executeTool(reader, { callId: 'consumer-cold-read', name: 'read', arguments: { file_path: protectedFile }, agent: target, signal: AbortSignal.timeout(5000) })
     assert.equal(allowed.isError, false)
     assert.ok(JSON.stringify(allowed).includes('unchanged'))
-    const shell = (callId, command) => reader.tools.execute({ callId, name: 'bash', arguments: { command, workdir: cwd, description: 'Verify consumer cold sandbox policy' }, agent: target, signal: AbortSignal.timeout(5000) })
+    const shell = (callId, command) => executeTool(reader, { callId, name: 'bash', arguments: { command, workdir: cwd, description: 'Verify consumer cold sandbox policy' }, agent: target, signal: AbortSignal.timeout(5000) })
     const shellWrite = await shell('consumer-shell-write', 'printf forbidden > consumer-protected.txt')
     assert.equal(shellWrite.isError, false)
     assert.equal(shellWrite.value.sandbox.mode, 'read-only')
     assert.equal(shellWrite.value.sandbox.denied, true)
-    assert.equal(shellWrite.value.sandbox.enforcement, 'full')
+    assert.ok(['full', 'partial'].includes(shellWrite.value.sandbox.enforcement), JSON.stringify(shellWrite.value.sandbox))
     assert.equal(shellWrite.value.sandbox.runnerFailed, undefined)
     assert.notEqual(shellWrite.value.exitCode, 0)
     assert.equal(await readFile(protectedFile, 'utf8'), 'unchanged')
@@ -465,7 +456,7 @@ test('consumer-busy: actual provider followup is absent from current request and
     const handle = ctx.plugin(plugin, { dataDir: join(home, 'busy-ledger'), allowedSessionIds: ids })
     await handle.inertia; assert.equal(handle.state, 2)
     const call = async (name, args) => {
-      const r = await ctx.tools.execute({ callId: `busy-${name}`, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
+      const r = await executeTool(ctx, { callId: `busy-${name}`, name, arguments: args, agent: sender, signal: AbortSignal.timeout(5000) })
       assert.ok(!r.isError && !r.value.error, JSON.stringify(r)); return r.value
     }
     await call('collab_space', { action: 'create', spaceId: 'busy-space', cmdId: 'create', name: 'a' })
@@ -521,7 +512,7 @@ test('consumer-workspace: new workspace containment refuses future reads and wri
     const dataDir = join(root, 'state')
     const handle = ctx.plugin(plugin, { dataDir, allowedSessionIds: [id] })
     await handle.inertia; assert.equal(handle.state, 2)
-    const call = (name, args) => ctx.tools.execute({ callId: `workspace-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
+    const call = (name, args) => executeTool(ctx, { callId: `workspace-${name}`, name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
     const created = await call('collab_space', { action: 'create', spaceId: 's', cmdId: 'create', name: 'a' })
     assert.ok(!created.isError && !created.value.error, JSON.stringify(created))
     await ctx.workspaceRegistry.create(cwd)
@@ -581,7 +572,7 @@ test('consumer-model-identity: real model tool calls retain caller and reject fo
     }
     await model(c, 'collab_set_status', { spaceId: 's', cmdId: 'outside', text: 'forbidden' })
     assert.deepEqual(await readFile(log), before)
-    const retry = await ctx.tools.execute({ callId: 'retry', name: 'collab_space', arguments: { action: 'create', spaceId: 's', cmdId: 'create', name: 'b' }, agent: b, signal: AbortSignal.timeout(5000) })
+    const retry = await executeTool(ctx, { callId: 'retry', name: 'collab_space', arguments: { action: 'create', spaceId: 's', cmdId: 'create', name: 'b' }, agent: b, signal: AbortSignal.timeout(5000) })
     assert.deepEqual(retry.value, { seq: 1, spaceId: 's' }); assert.deepEqual(await readFile(log), before)
     for (const agent of [a, b, c]) assert.equal(agent.session.header.cwd, agent === a ? cwdA : cwdB)
   } finally { await ctx.fiber.dispose() }
@@ -603,7 +594,7 @@ test('consumer-stale-exec: real async pre-tool gate cannot retain a disposed cal
     const gated = new Promise(resolve => { entered = resolve })
     const barrier = new Promise(resolve => { release = resolve })
     stop = ctx.on('tools/pre-execute', async (exec, next) => { if (exec.name === 'collab_space') { entered(); await barrier }; return next() })
-    const pending = ctx.tools.execute({ callId: 'stale', name: 'collab_space', arguments: { action: 'create', spaceId: 's', cmdId: 'create', name: 'a' }, agent: owned.agent, signal: AbortSignal.timeout(5000) })
+    const pending = executeTool(ctx, { callId: 'stale', name: 'collab_space', arguments: { action: 'create', spaceId: 's', cmdId: 'create', name: 'a' }, agent: owned.agent, signal: AbortSignal.timeout(5000) })
     await gated
     await owned.dispose()
     assert.equal(ctx.agents.get(id), undefined)
@@ -637,7 +628,7 @@ test('establish-00：Host 当前持有、不在模型轮次内的普通会话 ag
     await agent.whenIdle()
     const requests = ctx.componentAdapter.requests.length
     const handle = ctx.get('dshCollab').attach('pet-locus', { claim: () => false, presence: () => 'unreachable', deliver: () => {}, resolveCaller: () => undefined, holds: () => false })
-    const created = await ctx.tools.execute({ callId: 'seam-create', name: 'collab_space', arguments: { action: 'create', spaceId: 'seam', cmdId: 'create', name: 'main' }, agent, signal: AbortSignal.timeout(5000) })
+    const created = await executeTool(ctx, { callId: 'seam-create', name: 'collab_space', arguments: { action: 'create', spaceId: 'seam', cmdId: 'create', name: 'main' }, agent, signal: AbortSignal.timeout(5000) })
     assert.deepEqual(created.value, { seq: 1, spaceId: 'seam' })
     // Ordinary caller through the handle: the guard the kernel re-checks at commit must hold.
     assert.deepEqual(await handle.command({ agent }, 'seam', 'seam-status', { op: 'setStatus', input: { text: 'outside a model turn' } }), { seq: 2, spaceId: 'seam' })
@@ -650,30 +641,131 @@ test('establish-00：Host 当前持有、不在模型轮次内的普通会话 ag
   } finally { await ctx.fiber.dispose() }
 })
 
-test('consumer-owned: actual official child ownership is rejected without confusing ordinary fork lineage', { timeout: 15000 }, async () => {
-  const root = join(home, 'consumer-owned')
+test('consumer-identity: official delegated child, independent fork and exact live caller', { timeout: 15000 }, async () => {
+  const root = join(home, 'consumer-identity')
   await mkdir(root)
   const ctx = await controller(root)
-  const owned = []
+  const ledger = join(root, 'ledger')
+  let release
+  const blocked = new Promise(resolve => { release = resolve })
   try {
-    const parent = await ctx.agents.create({ sessionId: SessionId('owner'), meta: { cwd: root } }); owned.push(parent)
-    const child = await ctx.agents.create({ sessionId: SessionId('owned'), parentAgent: parent.agent, meta: { cwd: root, parentSession: parent.agent.id } }); owned.push(child)
-    const fork = await ctx.agents.create({ sessionId: SessionId('fork'), meta: { cwd: root, parentSession: parent.agent.id } }); owned.push(fork)
-    assert.equal(ctx.agents.isOwnedBy(child.agent.id, parent.agent), true)
-    const official = await ctx.sessionController.resolveAgent(child.agent.id)
-    assert.ok(official.error, 'official controller must refuse actual owned child')
-    const plugin = await consumerPlugin(root)
-    const handle = ctx.plugin(plugin, { dataDir: join(home, 'owned-ledger'), allowedSessionIds: owned.map(handle => handle.agent.id) })
-    await handle.inertia; assert.equal(handle.state, 2)
-    const call = (agent, name, args) => ctx.tools.execute({ callId: 'owned', name, arguments: args, agent, signal: AbortSignal.timeout(5000) })
-    assert.equal((await call(child.agent, 'collab_status', {})).value.error.code, 'COLLAB_CALLER_UNAVAILABLE')
-    const discovered = (await call(parent.agent, 'collab_status', {})).value.contacts
-    assert.ok(discovered.some(record => record.sessionId === fork.agent.id))
-    assert.ok(!discovered.some(record => record.sessionId === child.agent.id))
-    assert.equal((await call(fork.agent, 'collab_space', { action: 'create', spaceId: 's', cmdId: 'create', name: 'a' })).value.seq, 1)
-    const refused = await call(fork.agent, 'collab_invite', { spaceId: 's', cmdId: 'owned', name: 'child', recipientSessionId: child.agent.id })
-    assert.equal(refused.value.error.code, 'COLLAB_ADDRESS_UNCLAIMED')
-  } finally { for (const handle of owned.reverse()) await handle.dispose(); await ctx.fiber.dispose() }
+    const create = async id => (await ctx.agents.create({ sessionId: SessionId(id), meta: { cwd: root }, agentOptions: { provider: 'scripted', model: 'scripted' } })).agent
+    const parent = await create('owner')
+    const otherRoot = await create('other-root')
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'synthetic seed' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+    const inherited = await parent.session.data.fork(SessionId('ordinary-fork'), { at: parent.session.snapshotEvents().at(-1).seq, meta: { parentSession: parent.id } })
+    const { agent: fork } = await ctx.agents.createFromData(inherited, { mode: 'create', agentOptions: { provider: 'scripted', model: 'scripted' } })
+    assert.equal(fork.session.header.parentSession, parent.id)
+    assert.equal(ctx.subagents.rootOf(fork), fork)
+
+    const start = async id => {
+      let entered
+      const ready = new Promise(resolve => { entered = resolve })
+      ctx.componentAdapter.barrier = { entered, wait: blocked }
+      const childId = SessionId(id)
+      await ctx.subagents.startActivation({ provider: 'spawn', childId, parent, label: id, prompt: [{ type: 'text', text: id }], signal: AbortSignal.timeout(5000), delivery: 'parent' })
+      await ready
+      return ctx.agents.get(childId)
+    }
+    const child = await start('owned')
+    const sibling = await start('sibling')
+    assert.equal(child.session.header.origin, 'subagent')
+    assert.equal(child.session.header.parentSession, parent.id)
+    assert.equal(ctx.subagents.rootOf(child), parent)
+    assert.equal(ctx.subagents.rootOf(sibling), parent)
+    assert.ok((await ctx.sessionController.resolveAgent(child.id)).error, 'ordinary controller rejects official child')
+
+    const fiber = ctx.plugin(await consumerPlugin(root), { dataDir: ledger, managedChannels: ['pet-locus'], admission: 'allowlist', allowedSessionIds: [parent.id, fork.id, child.id] })
+    await fiber.inertia; assert.equal(fiber.state, 2)
+    const call = (agent, name, args) => executeTool(ctx, { callId: 'identity', name, arguments: args, agent, signal: AbortSignal.timeout(5000) }).then(result => result.value)
+    const unavailable = { error: { code: 'COLLAB_CALLER_UNAVAILABLE' } }
+    assert.deepEqual(await call(child, 'collab_status', {}), unavailable)
+    const discovered = (await call(parent, 'collab_status', {})).contacts
+    assert.deepEqual(discovered.map(record => record.sessionId), [fork.id])
+    assert.deepEqual(await call(fork, 'collab_space', { action: 'create', spaceId: 's', cmdId: 'create', name: 'fork' }), { seq: 1, spaceId: 's' })
+    assert.equal((await call(fork, 'collab_read', { view: 'overview', spaceId: 's' })).members.fork.binding.address, fork.id)
+    assert.deepEqual(await call(parent, 'collab_read', { view: 'overview', spaceId: 's' }), { error: { code: 'COLLAB_SPACE_UNAVAILABLE' } })
+    assert.deepEqual(await call(fork, 'collab_invite', { spaceId: 's', cmdId: 'owned', name: 'child', recipientSessionId: child.id }), { error: { code: 'COLLAB_ADDRESS_UNCLAIMED' } })
+    await call(fork, 'collab_space', { action: 'allow_manager', spaceId: 's', channel: 'pet-locus', cmdId: 'allow' })
+    let parentSessionId = parent.id
+    const manage = ctx.get('dshCollab').attach('pet-locus', {
+      claim: address => address === 'child', holds: address => address === 'child', presence: () => 'reachable', deliver: () => assert.fail('unexpected managed delivery'),
+      resolveCaller: agent => agent === child ? { address: 'child', parentSessionId } : undefined,
+    })
+    assert.equal((await manage.admit('s', 'admit', { name: 'child', address: 'child' })).seq, 3)
+    const before = await readFile(join(ledger, 's.jsonl'))
+    const requests = ctx.componentAdapter.requests.length
+    for (parentSessionId of [otherRoot.id, sibling.id, undefined]) {
+      assert.deepEqual(await call(child, 'collab_read', { view: 'overview', spaceId: 's' }), unavailable)
+      assert.deepEqual(await manage.command({ agent: child }, 's', 'st', { op: 'setStatus', input: { text: 'refused' } }), unavailable)
+    }
+    parentSessionId = parent.id
+    assert.deepEqual(await manage.read({ agent: { id: child.id, session: child.session } }, 's', 'overview'), unavailable)
+    assert.deepEqual(await readFile(join(ledger, 's.jsonl')), before)
+    assert.equal(ctx.componentAdapter.requests.length, requests)
+    assert.equal((await call(child, 'collab_status', { spaceId: 's' })).spaces[0].self, 'child')
+    assert.equal((await manage.command({ agent: child }, 's', 'st', { op: 'setStatus', input: { text: 'accepted' } })).seq, 4)
+    assert.match(await readFile(join(ledger, 's.jsonl'), 'utf8'), /"actor":"child"/)
+  } finally { release(); await ctx.fiber.dispose() }
+})
+
+test('consumer-side: official side fork is rejected cold and live before claims', { timeout: 15000 }, async () => {
+  const root = join(home, 'consumer-side')
+  const ledger = join(root, 'ledger')
+  await mkdir(root)
+  const parentId = SessionId('side-parent')
+  const writer = await controller(root)
+  let sideId
+  try {
+    await presets(writer)
+    await writer.sessionController.create({ sessionId: parentId, cwd: root, agentPreset: 'P1' })
+    const { agent } = await writer.sessionController.resolveAgent(parentId)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'synthetic side seed' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    const forked = await writer.sessionController.fork({ sessionId: parentId, origin: 'side' })
+    sideId = forked.sessionId
+    const side = writer.agents.get(sideId)
+    assert.equal(side.session.header.origin, 'side')
+    assert.equal(side.session.header.parentSession, parentId)
+    assert.equal(side.session.header.delegationDepth ?? 0, 0)
+    assert.equal(await writer.sessions.flush(side.session), true)
+  } finally { await writer.fiber.dispose() }
+
+  const ctx = await controller(root)
+  try {
+    await presets(ctx)
+    const { agent: parent } = await ctx.sessionController.resolveAgent(parentId)
+    const fiber = ctx.plugin(await consumerPlugin(root), { dataDir: ledger, admission: 'allowlist', allowedSessionIds: [parentId, sideId], managedChannels: ['pet-locus'] })
+    await fiber.inertia; assert.equal(fiber.state, 2)
+    const call = (agent, name, args) => executeTool(ctx, { callId: 'side', name, arguments: args, agent, signal: AbortSignal.timeout(5000) }).then(result => result.value)
+    await call(parent, 'collab_space', { action: 'create', spaceId: 's', cmdId: 'create', name: 'parent' })
+    const file = join(ledger, 's.jsonl')
+    const before = await readFile(file)
+    const requests = ctx.componentAdapter.requests.length
+    assert.equal(ctx.agents.get(sideId), undefined)
+    assert.deepEqual(await call(parent, 'collab_invite', { spaceId: 's', cmdId: 'invite-side', name: 'side', recipientSessionId: sideId }), { error: { code: 'COLLAB_ADDRESS_UNCLAIMED' } })
+    assert.equal(ctx.agents.get(sideId), undefined, 'a rejected cold invite did not activate the side session')
+    const { agent: side } = await ctx.sessionController.resolveAgent(sideId)
+    assert.equal(side.session.header.origin, 'side')
+    const unavailable = { error: { code: 'COLLAB_CALLER_UNAVAILABLE' } }
+    assert.deepEqual(await call(side, 'collab_status', {}), unavailable)
+    let claims = 0
+    const handle = ctx.get('dshCollab').attach('pet-locus', {
+      claim: () => true, holds: () => true, presence: () => 'reachable', deliver: () => assert.fail('unexpected side delivery'),
+      resolveCaller: agent => {
+        if (agent !== side) return
+        claims++
+        return { address: 'side', parentSessionId: parentId }
+      },
+    })
+    assert.deepEqual(await call(side, 'collab_read', { view: 'overview', spaceId: 's' }), unavailable)
+    assert.deepEqual(await handle.command({ agent: side }, 's', 'status-side', { op: 'setStatus', input: { text: 'refused' } }), unavailable)
+    assert.deepEqual(await handle.read({ agent: side }, 's', 'overview'), unavailable)
+    assert.equal(claims, 0)
+    assert.deepEqual(await readFile(file), before)
+    assert.equal(ctx.componentAdapter.requests.length, requests)
+  } finally { await ctx.fiber.dispose() }
 })
 
 test('consumer-startup-dispose: real Cordis removal during async replay fences later spaces', { timeout: 15000 }, async () => {
@@ -691,7 +783,7 @@ test('consumer-startup-dispose: real Cordis removal during async replay fences l
     let handle = ctx.plugin(plugin, config)
     await handle.inertia
     for (const spaceId of ['a', 'b']) {
-      const result = await ctx.tools.execute({ callId: spaceId, name: 'collab_space', arguments: { action: 'create', spaceId, cmdId: 'create', name: 'a' }, agent: owned.agent, signal: AbortSignal.timeout(5000) })
+      const result = await executeTool(ctx, { callId: spaceId, name: 'collab_space', arguments: { action: 'create', spaceId, cmdId: 'create', name: 'a' }, agent: owned.agent, signal: AbortSignal.timeout(5000) })
       assert.equal(result.value.seq, 1)
     }
     await handle.dispose()
@@ -740,7 +832,7 @@ test('consumer-corrupt-cold: real persistence omission stays unknown and cannot 
     const plugin = await consumerPlugin(root)
     const fiber = reader.plugin(plugin, { dataDir: join(home, 'corrupt-ledger'), allowedSessionIds: [id, caller.agent.id] })
     await fiber.inertia; assert.equal(fiber.state, 2)
-    const call = (name, args) => reader.tools.execute({ callId: name, name, arguments: args, agent: caller.agent, signal: AbortSignal.timeout(5000) })
+    const call = (name, args) => executeTool(reader, { callId: name, name, arguments: args, agent: caller.agent, signal: AbortSignal.timeout(5000) })
     const list = await call('collab_status', {})
     assert.ok(!list.value.contacts.some(record => record.sessionId === id))
     assert.equal((await call('collab_space', { action: 'create', spaceId: 's', cmdId: 'create', name: 'a' })).value.seq, 1)
@@ -787,7 +879,7 @@ async function surfaceWorld(name) {
   const handle = ctx.plugin(plugin, { dataDir: join(root, 'ledger'), memberTrust: false })
   await handle.inertia; assert.equal(handle.state, 2)
   const call = async (agent, toolName, args) => {
-    const result = await ctx.tools.execute({ callId: `surface-${toolName}`, name: toolName, arguments: args, agent, signal: AbortSignal.timeout(5000) })
+    const result = await executeTool(ctx, { callId: `surface-${toolName}`, name: toolName, arguments: args, agent, signal: AbortSignal.timeout(5000) })
     assert.ok(!result.isError && !result.value?.error, JSON.stringify(result)); return result.value
   }
   const turn = async agent => {

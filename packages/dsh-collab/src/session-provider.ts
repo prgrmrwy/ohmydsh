@@ -27,11 +27,11 @@ export function wakeNotice(memberTrust: boolean, invited: boolean) {
 export interface Caller { channel: string; address: string; guard: () => boolean; stamped?: StampView }
 /** The integrator side SessionAccess consults; see integration.ts. */
 export interface CallerIntegrations {
-  claims(agent: Agent): { channel: string; address: string; epoch: number; stamped?: StampView }[]
+  claims(agent: Agent): { channel: string; address: string; epoch: number; parentSessionId?: string; stamped?: StampView }[]
   supportsSessionMode(mode: string): boolean
   sessionMode(mode: string): ((sessionId: string, pointer: Pointer) => void | Promise<void>) | undefined
 }
-type Resolution = { channel: string; address: string; epoch?: number; stamped?: StampView }
+type Resolution = { channel: string; address: string; epoch?: number; stamped?: StampView; parent?: Agent; root?: Agent }
 export class SessionAccess {
   private readonly allowed: ReadonlySet<string>
   private readonly denied: ReadonlySet<string>
@@ -45,13 +45,16 @@ export class SessionAccess {
   /** Deny list and archive apply to every caller, ordinary or managed. */
   excluded(id: string) { return this.denied.has(id) || this.archived(id) }
   archived(id: string) { return this.ctx.workspaceRegistry.archivedSessionIds.includes(SessionId(id)) }
+  private subagents(): { rootOf(agent: Agent): Agent } | undefined {
+    return this.ctx.get('subagents')
+  }
   ordinary(header: SessionHeader, agent?: Agent) {
-    if (header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return false
-    if (header.parentSession && agent) {
-      const parent = this.ctx.agents.get(header.parentSession)
-      if (parent && this.ctx.agents.isOwnedBy(agent.id, parent)) return false
-    }
-    return true
+    if (header.origin === 'side' || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return false
+    if (!agent) return true
+    try {
+      const subagents = this.subagents()
+      return !subagents || subagents.rootOf(agent) === agent
+    } catch { return false }
   }
   /**
    * Resolve the actual executing session to exactly one caller address, never
@@ -62,13 +65,23 @@ export class SessionAccess {
    */
   private resolve(agent: Agent | undefined): Resolution | undefined {
     if (!agent || this.ctx.agents.get(agent.id) !== agent || agent.id !== agent.session.id || this.excluded(agent.id)) return
+    const header = agent.session.header
+    if (header.origin === 'side') return
     const claims = this.integrations?.claims(agent) ?? []
-    if (this.ordinary(agent.session.header, agent)) {
-      if (claims.length || !this.admissible(agent.id)) return
+    if (header.origin !== 'subagent') {
+      if (claims.length || !this.admissible(agent.id) || !this.ordinary(header, agent)) return
       return { channel: 'dsh-session', address: agent.id }
     }
-    if (claims.length !== 1) return
-    return claims[0]
+    const claim = claims[0]
+    if (claims.length !== 1 || !claim?.parentSessionId || header.parentSession !== claim.parentSessionId) return
+    const parent = this.ctx.agents.get(header.parentSession)
+    if (!parent || parent === agent || parent.id !== header.parentSession || parent.session.id !== parent.id) return
+    try {
+      const subagents = this.subagents()
+      const root = subagents?.rootOf(agent)
+      if (!root || root === agent || this.ctx.agents.get(root.id) !== root || subagents?.rootOf(parent) !== root) return
+      return { ...claim, parent, root }
+    } catch { return undefined }
   }
   caller(exec: { agent?: Agent }): Caller {
     const agent = exec?.agent
@@ -77,7 +90,8 @@ export class SessionAccess {
     const guard = () => {
       try {
         const now = this.resolve(agent)
-        return !!now && now.channel === resolved.channel && now.address === resolved.address && now.epoch === resolved.epoch && now.stamped?.key === resolved.stamped?.key
+        return !!now && now.channel === resolved.channel && now.address === resolved.address && now.epoch === resolved.epoch
+          && now.parent === resolved.parent && now.root === resolved.root && now.stamped?.key === resolved.stamped?.key
       } catch { return false }
     }
     return { channel: resolved.channel, address: resolved.address, guard, ...(resolved.stamped ? { stamped: resolved.stamped } : {}) }
