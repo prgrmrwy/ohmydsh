@@ -151,6 +151,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 启用 `DSH_TEST_OFFICIAL_RUNTIME="$P/bare"`、`DSH_PET_TOOLS_OFFICIAL_PACKAGE` 和 `DSH_PET_QA_OFFICIAL_PACKAGE`（后二者指向该安装的 `@deepseek-ai/dsh/package.json`），运行 `npm exec -w packages/dsh-pet -- vitest run --maxWorkers=4`。恢复测试夹具更新为 `listDescendants`、`rootOf` 和队列 `prompt`。首次全量断言通过但 React 调度器在 jsdom 释放后仍有 6 个未捕获异常，补测试根卸载和调度收尾后复跑，3647 通过、27 跳过、退出 0，包含 `loader-composition` 47/47 和 `locus-host-wiring` 19/19。模拟热重载仍会触发重复 `createRoot` 警告。
 - 复审后统一从 URL 对象取得停机入口的 `origin` 和 `host`，避免端口 80 与 Node 默认 Host 不一致。重新构建 Pet 并带官方认证运行 `locus-{stop-descriptor,stop-launcher-contract,stop-preparation,host-wiring}.test.ts`，45/45。80 与 34567 均验证生成和落盘，未实际监听 80。
 
+## 远端插件分组验证（3.10，进行中）
+
+- 下载清单锁定的 9 个启用远端包。subscriptions、better-sidebar、btw、image-gen 对清单 SHA-512，cockpit-bridge 对清单备注的发布物 SHA-256，其余 4 个对 npm 同版本 `dist.integrity`，逐包确认包名和版本。临时目录 `npm install --ignore-scripts --legacy-peer-deps` 只准备测试材料，不据此认定 peer 兼容或完整部署可用。
+- 全新临时 Web profile，官方 0.3.0-rc.1 base 和 web-app，加 `@tt-a1i/archify-dsh@1.0.0` 原始 bundle 与 `@dietrichgebert/ponytail@5.3.2` 的仓库 `patches/ponytail-skills.yml`。宿主就绪后取 `ctx.skills.snapshot`，目录 complete，Archify 一项和 Ponytail 六项各可见一次。逐个 `ctx.skills.get`，核对 provider、解析后的实际 SKILL.md 路径与正文，7/7 匹配。另用包内 `web-app.architecture.json` 示例副本，设 `meta.output` 为 `out.html`，关闭更新检查并指定限制外联的 Chromium，`node bin/archify.mjs finalize architecture candidate.json out.html --quality showcase --json` 返回 pass 并生成 HTML。
+- 同一组合新建 profile 再加 `dsh-opencode-session-header@0.1.0`，七项技能复验一致。通过官方 `llm/stream` waterfall 输入并发合成会话，在模拟 fetch 终点检查 `x-opencode-session`。`opencode.ai` 和 `api.opencode.ai` 各自携带正确 ID，`notopencode.ai` 和 `opencode.ai.invalid` 不带，运行时关闭后不带，重新开启后带新会话 ID，全部保留对照请求头。未请求外部服务。两轮宿主均退出 0。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
