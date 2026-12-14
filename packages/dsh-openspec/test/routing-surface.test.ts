@@ -80,13 +80,13 @@ describe('routing surface and first-stage lifecycle', () => {
   it('existing_change_authority_comes_from_official_metadata_not_caller_supplied_context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-openspec-authority-')); homes.push(root)
     await mkdir(join(root, 'openspec/changes/add-auth'), { recursive: true })
-    await writeFile(join(root, 'openspec/changes/add-auth/.openspec.yaml'), 'schema: anvil\ncreated: 2026-10-07\n')
+    await writeFile(join(root, 'openspec/changes/add-auth/.openspec.yaml'), 'schema: spec-driven\ncreated: 2026-10-07\n')
     const registry = createRoutingRegistry('test'), decide = vi.fn(() => ({ status: 'selected', candidateId: 'direct', authority: 'none' as const }))
     registry.register(fixtureProvider(decide))
     const dispatcher = createRoutingDispatcher(), base = { stage: 'change-necessity' as const, sessionId: 'A', features: {} }
     const context = { changeRoot: root, changesDir: 'openspec/changes' }
     // A caller-supplied schema is ignored: the recorded one wins.
-    expect(await dispatcher.dispatch(registry, { ...base, changeName: 'add-auth' }, { ...context, existingChange: { schema: 'spec-driven' } })).toMatchObject({ status: 'selected', source: 'existing-change', schema: 'anvil', authority: 'none' })
+    expect(await dispatcher.dispatch(registry, { ...base, changeName: 'add-auth' }, { ...context, existingChange: { schema: 'anvil' } })).toMatchObject({ status: 'selected', source: 'existing-change', schema: 'spec-driven', authority: 'none' })
     expect(decide).not.toHaveBeenCalled()
     // No recorded metadata: no fabricated authority, and the provider is consulted normally.
     await mkdir(join(root, 'openspec/changes/no-meta'), { recursive: true })
@@ -94,7 +94,7 @@ describe('routing surface and first-stage lifecycle', () => {
     // Unknown change name and a symlink escaping the changes directory are not authority either.
     expect(await dispatcher.dispatch(registry, { ...base, changeName: 'missing' }, context)).toMatchObject({ status: 'unavailable', reason: 'not-found' })
     const outside = await mkdtemp(join(tmpdir(), 'dsh-openspec-outside-')); homes.push(outside)
-    await writeFile(join(outside, '.openspec.yaml'), 'schema: anvil\n')
+    await writeFile(join(outside, '.openspec.yaml'), 'schema: spec-driven\n')
     await symlink(outside, join(root, 'openspec/changes/escape'))
     expect(await dispatcher.dispatch(registry, { ...base, changeName: 'escape' }, context)).toMatchObject({ status: 'unavailable' })
   })

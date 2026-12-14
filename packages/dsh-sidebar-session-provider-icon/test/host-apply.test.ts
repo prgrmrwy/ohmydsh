@@ -1,4 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
+import SessionData from '@deepseek-ai/dsh-session-data-persisted'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as plugin from '../src/index.js'
@@ -8,6 +9,7 @@ const contexts: Context[] = []
 async function host() {
   const ctx = new Context()
   contexts.push(ctx)
+  await ctx.plugin(SessionData)
   await ctx.plugin(Projections)
   return ctx
 }
