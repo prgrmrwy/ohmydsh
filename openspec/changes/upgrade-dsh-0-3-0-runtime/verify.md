@@ -157,6 +157,8 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 全新临时 Web profile，官方 0.3.0-rc.1 base 和 web-app，加 `@tt-a1i/archify-dsh@1.0.0` 原始 bundle 与 `@dietrichgebert/ponytail@5.3.2` 的仓库 `patches/ponytail-skills.yml`。宿主就绪后取 `ctx.skills.snapshot`，目录 complete，Archify 一项和 Ponytail 六项各可见一次。逐个 `ctx.skills.get`，核对 provider、解析后的实际 SKILL.md 路径与正文，7/7 匹配。另用包内 `web-app.architecture.json` 示例副本，设 `meta.output` 为 `out.html`，关闭更新检查并指定限制外联的 Chromium，`node bin/archify.mjs finalize architecture candidate.json out.html --quality showcase --json` 返回 pass 并生成 HTML。
 - 同一组合新建 profile 再加 `dsh-opencode-session-header@0.1.0`，七项技能复验一致。通过官方 `llm/stream` waterfall 输入并发合成会话，在模拟 fetch 终点检查 `x-opencode-session`。`opencode.ai` 和 `api.opencode.ai` 各自携带正确 ID，`notopencode.ai` 和 `opencode.ai.invalid` 不带，运行时关闭后不带，重新开启后带新会话 ID，全部保留对照请求头。未请求外部服务。两轮宿主均退出 0。
 
+- `dsh-plugin-subscriptions@0.9.12` 单独装入官方 Web 临时 profile，使用官方安装的 DSH 依赖与包声明的 undici。Chromium 设置中 Subscriptions 入口唯一，打开后 Codex 可见。`subscriptions-auth.status` 匿名 401、认证 200，列出 codex、claude、grok、copilot、antigravity。另一次用一个临时模拟 Codex 账号和进程内模拟模型目录，真实 `setProviderSettings` 写入及清空 `visibleModels` 后，通过受保护的测试路由调用 `ctx.llm.listModels('codex')`，核对两个模拟 ID 依次可见 2、1、2 项。`logout` 返回 200，账号数从 1 降至 0，Host 退出 0。未执行真实 OAuth、付费调用或额度查询。该组未加 sandbox shim，工具参数和历史配对另测。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。
