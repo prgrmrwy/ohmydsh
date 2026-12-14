@@ -167,6 +167,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - **未通过** `dsh-cockpit-bridge@0.6.5`。官方 UI 独立状态源看到合成会话 running → 完成未读，驾驶舱替身收到 0 条 `status-snapshot`。带和不带两个 shim 均复现。全量 12 项通过、1 项失败。通过项含加载、握手、设置图标和只读转发列表、真实提问与合成审批的发布清除、断连期间切换会话与恢复后两条确认，以及 Worktree 生成 Remote-SSH URI 和 Memex 转发复用、就绪、地址变化、本机回退与释放。未连真实驾驶舱、SSH 或执行审批。
 - 同一受限浏览器条件下重跑最小对照，原版仍为 0 条。只在临时客户端副本的 `inject` 加入 `uiSession.sessionStatus`，收到 3 条快照，包括同一会话的运行和完成未读。带两个 shim 复跑，断连后首次失败的是状态请求，恢复后两条会话确认到达且快照已清除该会话未读，13 项通过。原版与副本客户端 SHA-256 前缀分别为 `aa8f0ea0bcd7`、`c3304099d751`。上游 `dsh-cockpit-bridge-v0.6.5` 标签的 `packages/dsh-cockpit-bridge/src/client/index.ts` 第 65 行仅声明 sessions 和 uiSession。单行补丁仅做标签源码应用检查及上述产物副本实验，未发布、未用于清单。须取得可固定的兼容发布物并复验，3.10 保持未完成。
 
+## 搜索、推荐和拒答（3.11）
+
+- `web-search-provider` 通过 `mergeConfig` 只接管 `web.searchProvider`。裸官方 Web 组合的 `--dump-config` 只有 `fetchProvider: http`，直接加只带搜索字段的覆盖行会丢掉该值。首次创建行时补齐抓取默认值，所得配置只含一条 `web`，搜索为 `deepseek-search-api`，抓取为 `http`。已有配置即使缺抓取键也保留原状。`node --test tests/legacy-settings-ownership.test.mjs tests/sync-patch-transaction.test.mjs` 26/26，真实同步覆盖首次、重复无变化、用户改抓取、已有自选搜索和撤下恢复，账本未认领抓取键。
+- 官方 `WebRuntime` 和 `deepseekAuth` 配合 API 搜索 provider，另注册可用的 Messages 替身计数。模拟凭据与 fetch，未设 `searchApiKeyEnv` 或 `searchBaseURL`，传入 API Key、账号与 Magpie 路由标识，分别测试两种凭据的四种有无组合。12/12 符合上文矩阵，8 次搜索只发往对应凭据部署源的 `/v1/tools/search`，4 次不可用均为 `WEB_PROVIDER_CREDENTIAL_MISSING` 并提示 Models 页面和 `DEEPSEEK_API_KEY`，零 Messages 尝试。未发真实计费请求。
+- 官方 Web 初始组合各有一组 Host 与客户端的 action cards、creation recommendations 和 plugin recommendations。合成普通会话请求中可见 `official-plugins` 与 `personalized-pages`，新 profile 设 `action-cards.config.enabled: false` 后两者均不再出现，清单不改变推荐默认。两轮回环 SSE 返回 `stop_reason: refusal`，浏览器可见拒答提示，压缩 JSONL 的 `assistant/attempt` 和 `turn/end` 均记录 `CONTENT_REFUSED`。本地包 TypeScript 未找到按旧 `MALFORMED_RESPONSE` 分类的分支。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

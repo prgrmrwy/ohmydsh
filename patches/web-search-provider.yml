@@ -1,0 +1,5 @@
+# 仅管理搜索。首次创建 web 行时由 sync 带上官方抓取默认值，之后交给用户设置。
+- id: web
+  name: '@deepseek-ai/dsh-web'
+  config:
+    searchProvider: deepseek-search-api

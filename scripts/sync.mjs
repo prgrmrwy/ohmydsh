@@ -1887,7 +1887,11 @@ async function syncPatchesLocked(items, manifest, generatedParts) {
       const plan = planSeedRows({
         settingsText: existsSync(settingsFile) ? readFileSync(settingsFile, 'utf8') : undefined,
         runtimeRows: outsideRows,
-        generatedConfig: (id) => owned.find((row) => row.id === id)?.config,
+        generatedConfig: (id) => {
+          const config = owned.find((row) => row.id === id)?.config
+          // A fresh web override replaces the whole dsh-base row. Seed its fetch default without owning it.
+          return id === 'web' && config ? { fetchProvider: 'http', ...config } : config
+        },
         extraIds: owned.map((row) => row.id),
       })
       const seeds = plan.rows.map((row) => ({ ...row, name: row.name ?? owned.find((entry) => entry.id === row.id)?.name }))

@@ -42,6 +42,44 @@ for (const mode of ['disable', 'drop-key', 'remove-fragment']) {
   })
 }
 
+test('web search pin seeds the official fetch default without taking ownership', async t => {
+  const id = 'web-search-provider'
+  const { dshVersion, customizations } = YAML.parse(await readFile(new URL('../dsh.yaml', import.meta.url), 'utf8'))
+  const patch = customizations.find(item => item.id === id)
+  assert.ok(patch?.enabled && patch.mergeConfig)
+  const webManifest = () => YAML.stringify({ dshVersion, dependencies: [], customizations: [patch] })
+  const fx = await overlayFixture({ externalRoot: false, manifest: webManifest() })
+  t.after(() => rm(fx.root, { recursive: true, force: true }))
+  await fx.putPublic(`patches/${id}.yml`, await readFile(new URL(`../patches/${id}.yml`, import.meta.url), 'utf8'))
+  const sync = async expected => {
+    const result = fx.sync()
+    assert.equal(result.status, 0, result.stderr)
+    const rows = YAML.parse(await fx.readPatch()).filter(row => row.id === 'web')
+    assert.deepEqual(rows.map(row => row.config), [expected])
+    const state = JSON.parse(await readFile(path.join(fx.dshHome, '.dsh-sync-state.json'), 'utf8'))
+    assert.deepEqual(state.patchConfigOwnership.entries.map(e => e.key), patch.enabled ? ['searchProvider'] : [])
+    return result.stdout
+  }
+  const searchProvider = 'deepseek-search-api'
+  await sync({ searchProvider, fetchProvider: 'http' })
+  assert.match(await sync({ searchProvider, fetchProvider: 'http' }), /no changes/)
+  const file = path.join(fx.profile, 'cordis.patch.yml')
+  await writeFile(file, (await fx.readPatch()).replace('fetchProvider: http', 'fetchProvider: custom'))
+  await sync({ searchProvider, fetchProvider: 'custom' })
+  patch.enabled = false
+  await fx.putPublic('dsh.yaml', webManifest())
+  await sync({ fetchProvider: 'custom' })
+  for (const prior of [{ fetchProvider: 'other', searchProvider: 'old' }, { searchProvider: 'old' }]) {
+    await writeFile(file, YAML.stringify([{ id: 'web', config: prior }]))
+    patch.enabled = true
+    await fx.putPublic('dsh.yaml', webManifest())
+    await sync({ ...prior, searchProvider })
+    patch.enabled = false
+    await fx.putPublic('dsh.yaml', webManifest())
+    await sync(prior)
+  }
+})
+
 test('disabling a fragment retires only its introduced keys', () => {
   const enabled = run(initial, [row({ internalHosts: ['corp.example'] })])
   const disabled = run(enabled.text, [], enabled.ownership)
