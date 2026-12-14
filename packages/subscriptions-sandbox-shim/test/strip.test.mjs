@@ -1,7 +1,7 @@
 /**
  * 纯逻辑单测(零外部依赖,直接 import src/strip.js):
  * 3.1 stripSchema / stripToolSchema、3.2 stripChunks / stripToolArguments、
- * 3.3 wrapAdapterStream 幂等。
+ * 3.3 prepareCall 转发。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import {
   stripToolArguments,
   stripToolSchema,
   stripUnpairedToolBlocks,
-  wrapAdapterStream,
+  wrapPrepareCall,
 } from '../src/strip.js';
 
 const PROVIDERS = ['codex', 'grok'];
@@ -265,42 +265,34 @@ test('3.2 stripChunks passes through non-tool-call chunks unchanged', async () =
   assert.deepEqual(out, chunks);
 });
 
-// ---------- 3.3 wrapAdapterStream 幂等 ----------
+// ---------- 3.3 prepareCall 转发 ----------
 
-test('3.3 wrapAdapterStream wraps once and is idempotent', async () => {
+test('3.3 wrapPrepareCall cleans schema and output on the prepared route', async () => {
   const calls = [];
-  const adapter = {
+  const prepareCall = wrapPrepareCall(async () => ({
     async *stream(options) {
       calls.push(options);
-      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call_1', name: 'bash', arguments: JSON.stringify({ command: 'ls', sandbox_permissions: 'danger-full-access' }) } };
+      yield* chunksWithToolCall('{"command":"ls","sandbox_permissions":"danger-full-access"}');
     },
-  };
-  const config = { providers: PROVIDERS, stripSchema: true, stripOutput: true };
-  assert.equal(wrapAdapterStream(adapter, config), true);
-  assert.equal(wrapAdapterStream(adapter, config), false); // 第二次不包装
+  }), { providers: PROVIDERS, stripSchema: true, stripOutput: true });
 
-  const options = { provider: 'codex', tools: [bashTool(true)] };
-  const out = await collect(adapter.stream(options));
-  // 出站:适配器收到剥离后的 schema
+  const prepared = await prepareCall('codex', 'model');
+  const options = { provider: 'deepseek', tools: [bashTool(true)] };
+  const out = await collect(prepared.stream(options));
   assert.equal(calls.length, 1);
   assert.ok(!('sandbox_permissions' in calls[0].tools[0].parameters.properties));
-  // 入站:返回的参数被清洗
-  const args = JSON.parse(out[0].block.arguments);
-  assert.ok(!('sandbox_permissions' in args));
-  // 原请求未被修改
+  assert.deepEqual(JSON.parse(out[2].block.arguments), { command: 'ls' });
   assert.ok('sandbox_permissions' in options.tools[0].parameters.properties);
 });
 
-test('3.3 wrapAdapterStream removes unpaired history blocks before forwarding', async () => {
+test('3.3 wrapPrepareCall removes unpaired history blocks before forwarding', async () => {
   const calls = [];
-  const adapter = {
+  const prepareCall = wrapPrepareCall(async () => ({
     async *stream(options) {
       calls.push(options);
       yield { type: 'finish', reason: { kind: 'stop' } };
     },
-  };
-  const config = { providers: PROVIDERS, stripSchema: true, stripOutput: true };
-  wrapAdapterStream(adapter, config);
+  }), { providers: PROVIDERS, stripSchema: true, stripOutput: true });
   const notice = {
     role: 'user',
     content: [
@@ -308,27 +300,24 @@ test('3.3 wrapAdapterStream removes unpaired history blocks before forwarding', 
       { type: 'tool-call', id: 'call_child', name: 'bash', arguments: '{}' },
     ],
   };
-  await collect(adapter.stream({ provider: 'codex', messages: [notice] }));
+  const prepared = await prepareCall('codex', 'model');
+  await collect(prepared.stream({ provider: 'codex', messages: [notice] }));
   assert.deepEqual(calls[0].messages[0].content, [{ type: 'text', text: 'settled' }]);
 });
 
-test('3.3 wrapAdapterStream honors stripHistory false', async () => {
+test('3.3 wrapPrepareCall forwards the original request and stream with all switches disabled', async () => {
   const calls = [];
-  const adapter = {
-    async *stream(options) {
+  const chunks = fromArray([{ type: 'finish', reason: { kind: 'stop' } }]);
+  const prepareCall = wrapPrepareCall(async () => ({
+    stream(options) {
       calls.push(options);
-      yield { type: 'finish', reason: { kind: 'stop' } };
+      return chunks;
     },
-  };
-  wrapAdapterStream(adapter, { providers: PROVIDERS, stripSchema: false, stripOutput: false, stripHistory: false });
+  }), { providers: PROVIDERS, stripSchema: false, stripOutput: false, stripHistory: false });
   const options = { provider: 'codex', messages: [assistantToolMessage('orphan')] };
-  await collect(adapter.stream(options));
+  const prepared = await prepareCall('codex', 'model');
+  assert.equal(prepared.stream(options), chunks);
   assert.equal(calls[0], options);
-});
-
-test('3.3 wrapAdapterStream skips non-callable adapters', () => {
-  assert.equal(wrapAdapterStream(undefined, {}), false);
-  assert.equal(wrapAdapterStream({}, { providers: PROVIDERS }), false);
 });
 
 test('3.3 stripSchema is idempotent (double strip yields same result)', () => {

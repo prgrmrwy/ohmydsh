@@ -282,7 +282,7 @@ customizations:
     type: skill
     enabled: true
     brief: DSH 沙箱/权限升级避坑笔记(sandbox_permissions 用法 + 绕过)
-    note: '自研知识 skill,不含工具或代码:记录 2026-08-19 的 core 缺陷(sandbox_permissions 被静态广告,已处于 danger-full-access 时携带即报 not strictly wider)及避坑铁律;上游跟踪 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7。升级复核:core 修复该缺陷或策略语义变化后更新或删除。移除:enabled:false → dsh build。'
+    note: '自研知识 skill，不含工具或代码。0.3 对完整同级或较窄请求沿用当前权限，单独传入不同目标仍可能触发参数错误。仅在确需更宽权限且审批可用时成对提交。上游跟踪 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7。策略变化后复核，停用后重新构建。'
   # 第三方 skill:前端视觉设计方法论(让 UI 不像模板产出的默认样子)
   - id: frontend-design
     type: skill
@@ -313,7 +313,7 @@ customizations:
     version: 0.2.0
     enabled: true
     brief: 订阅 provider 工具面 sandbox 字段与 Responses 历史配对清洗(shim)
-    note: '自研,spec subscriptions-sandbox-shim;上游 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7 的部署侧缓解:在适配器边界剥离 sandbox_permissions/justification(schema 出站 + arguments 入站),并清理中断 subagent settlement notice 注入父会话的孤立 tool-call(避免 Codex No tool output found HTTP 400);默认只作用 codex/grok。⚠ 仅限 danger-full-access + approval: never 的部署;受限部署(read-only/workspace-write + ask)必须 enabled: false,否则合法升级会被误剥。升级复核:订阅插件的路由 id 变化时回归。移除:上游修复后 enabled:false 或删除条目。'
+    note: '自研，spec subscriptions-sandbox-shim。0.3 在 prepareCall 返回的流上清洗 codex/grok 的出站 schema、入站升级参数和未配对工具历史。Codex 0.9.12 已会为孤立调用补未知结果，单独传入较窄权限仍可能导致参数错误。仅限 danger-full-access 且免审批的部署。受限部署必须停用，保留合法升级与审批。上游 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7 修复后以实际请求和恢复历史对照决定是否撤下。'
   - id: width-tiers
     type: package
     source: remote

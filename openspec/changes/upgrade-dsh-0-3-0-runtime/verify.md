@@ -176,6 +176,9 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 仅挂官方 base、web-app、本地时钟和会话徽标，独立 HOME 启停 `connection-webserver`。两组 `connection` 各一行，`trustedHosts` 均取自 `ctx.webStartup.trustedHosts`。有补丁时 `inject` 多 `webServer`，时钟 RPC 按匿名、无关 Cookie、认证跨源、认证错误 Host、认证同源顺序为 401/401/403/403/200，验证成功封套。无补丁为 405/405/403/403/405。两组索引登录均 401/303/200，官方 `remote.mux` 均 401/403/403/101，均无法代替定制 RPC 验收。保留补丁。
 - 同轮 `fs-observation-policy` 唯一启用，未读编辑与读后被外部修改再编辑分别记录 `FS_NOT_OBSERVED`、`FS_STALE_VERSION`，文件均未被覆盖，重读后编辑成功。官方运行体同步测试 2/2，覆盖禁用恢复及幂等。心跳只覆盖一个 gateway，实测两次 ping 相隔约 5 秒，不回 pong 再过约 5 秒关闭，回 pong 对照仍连通。`session-id-copy` 加载行、浏览器入口与脚本各一，空白会话无徽标，A → B → A 均恰一枚六字符徽标，点击后剪贴板为当前完整 ID，无跳转，提示消失。浏览器模拟在线，使用回环模型，两个 Host 均退出 0。
 
+- 保留 `subscriptions-sandbox-shim`，仅适用于全访问且免审批的部署。旧实现虽标记已包装 `adapter.stream`，但官方 0.3 走 `prepareCall` 返回的流，实装 subscriptions 0.9.12 的启用组和停用组均泄出升级字段。改包准备好的请求后，官方 BlockAssembler 与生命周期等测试 36/36。两个新 Web Host 分别开关补丁，模拟账号和 Responses 传输，均零出站 socket 尝试、退出 0。启用后 Codex、Grok 均不再收到两个升级属性，执行参数保留命令和描述，损坏 JSON 仍报 `INVALID_ARGS`。关闭后全访问下完整同级和较窄请求仍能执行，但单独传较窄目标报 `SANDBOX_ESCALATION_INVALID_ARGUMENT`，启用后该样本执行成功。受限模式按部署约束只在关闭组验证，申请更宽权限触发审批，拒绝后未执行。
+- 冷恢复后启用组持久化参数和再次发出的历史均无升级字段，真实工具调用与结果保留。另构造含中断通知、孤立助手调用、孤立结果和两种合法配对的历史，两组均保留通知文本和合法配对。关闭组的 Codex 会给两条无结果调用补未知结果，启用组在序列化前剔除孤立项。此项为构造历史对照，未连接真实订阅账号。
+
 ## 工具链（3.1）
 
 根 engines 与锁文件的 Node 范围等于官方 0.3.0-rc.1 发布包的 `^24.22.3 || >=26.13.1`。Linux x64 隔离 Node 24.22.3、26.13.1 各运行 launcher-bootstrap 和 launcher-install，均 9/9。实际 24.22.1 在安装前拒绝，24.22.3 识别健康依赖并跳过安装。三处 shell 入口缺少 Node 时均报告新范围。对 major 22–28、minor 0–25、patch 0–5 的稳定版、-rc.1、+build.1 共 3276 例与 semver.satisfies 一致。CI 矩阵解析为 .nvmrc 和 26.x，未运行远端 CI。本步仍使用旧版 DSH 清单，未部署。

@@ -1,13 +1,11 @@
 /**
  * dsh-subscriptions-sandbox-shim 插件入口。
  *
- * 在 llm/adapters-updated 事件(首次注册与 HMR replace 都会触发)驱动下,
- * 对配置内 provider 路由的适配器实例包装其 stream 方法;同一实例只包装
- * 一次(见 src/strip.js 的 WRAPPED 标记)。无加载顺序依赖:apply 时先扫
- * 一遍已注册适配器,之后的事件覆盖晚注册的情况。
+ * DSH 0.3 通过 prepareCall 返回的 stream 派发订阅请求。启动及适配器更新
+ * 时同步包装,路由移除或插件卸载时恢复仍由本插件持有的方法。
  */
 import z from '@deepseek-ai/schemastery';
-import { wrapAdapterStream } from './strip.js';
+import { wrapPrepareCall } from './strip.js';
 
 export const name = 'dsh-subscriptions-sandbox-shim';
 
@@ -25,8 +23,9 @@ export const Config = z.object({
 });
 
 export function apply(ctx, config) {
-  const ensureWrapped = () => {
-    let wrappedAny = false;
+  const installed = new Map();
+  const syncAdapters = () => {
+    const active = new Set();
     for (const provider of config.providers) {
       let registration;
       try {
@@ -35,14 +34,39 @@ export function apply(ctx, config) {
         // 尚未注册(NO_ADAPTER),等下一次 adapters-updated。
         continue;
       }
-      if (wrapAdapterStream(registration.adapter, config)) wrappedAny = true;
+      if (typeof registration.adapter?.prepareCall === 'function') active.add(registration.adapter);
+    }
+    for (const [adapter, patch] of installed) {
+      if (active.has(adapter)) continue;
+      patch.restore();
+      installed.delete(adapter);
+    }
+
+    let wrappedAny = false;
+    for (const adapter of active) {
+      const original = adapter.prepareCall;
+      if (original === installed.get(adapter)?.wrapped) continue;
+      const hadOwnMethod = Object.hasOwn(adapter, 'prepareCall');
+      const wrapped = wrapPrepareCall(original, config);
+      adapter.prepareCall = wrapped;
+      installed.set(adapter, {
+        wrapped,
+        restore() {
+          if (adapter.prepareCall !== wrapped) return;
+          if (hadOwnMethod) adapter.prepareCall = original;
+          else delete adapter.prepareCall;
+        },
+      });
+      wrappedAny = true;
     }
     if (wrappedAny && ctx.logger !== undefined) {
       ctx.logger.info(`[${name}] wrapped adapter(s) for: ${config.providers.join(', ')}`);
     }
   };
-  // apply 时已注册的适配器(订阅插件先加载的情况)。
-  ensureWrapped();
-  // 之后的注册/替换(订阅插件后加载、HMR)。
-  ctx.on('llm/adapters-updated', ensureWrapped);
+  ctx.effect(() => () => {
+    for (const patch of installed.values()) patch.restore();
+    installed.clear();
+  });
+  ctx.on('llm/adapters-updated', syncAdapters);
+  syncAdapters();
 }

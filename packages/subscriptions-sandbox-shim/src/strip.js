@@ -2,17 +2,11 @@
  * dsh-subscriptions-sandbox-shim — 订阅 provider 工具面 sandbox 升级字段清洗。
  *
  * 背景(详见 BACKLOG D001 与 https://github.com/V1ki/dsh-plugin-subscriptions/issues/7):
- * DSH core 在组合期静态向 bash/write/edit 等工具 schema 广告
- * `sandbox_permissions`/`justification`(enum 固定为 workspace-write /
- * danger-full-access),执行期才按会话 standing mode 做严格更宽检查。在
- * `danger-full-access` + `approval: never` 部署下,schema 广告的每个值都是
- * 陷阱:模型(尤其 GPT/Codex 系)主动填这两个可选参数时,调用必然以
- * `not strictly wider` 失败(approval 通道也不可用)。
+ * DSH 0.3 的工具 schema 仍包含 sandbox_permissions 和 justification。
+ * 同级或较窄请求成对填写时沿用当前权限，单独填写较窄目标仍可能被拒绝。
  *
- * 本插件在适配器边界做两层清洗:
- *   1. 出站(stripSchema):发给模型的工具 schema 中删除这两个属性,消除误填诱因;
- *   2. 入站(stripChunks):模型返回的工具调用 arguments(block-end 收口处)
- *      JSON 解析后删除这两个键,作为硬保证——即使模型仍幻觉出它们也不会失败。
+ * 本插件在 prepared stream 边界清洗出站 tool schema 与未正确配对的工具历史,
+ * 并在入站 tool-call 的 block-end 收口处剥离 arguments 中的升级字段。
  *
  * 部署形态约束:本插件的语义是「该部署永不使用 sandbox 升级通道」,在
  * read-only / workspace-write + approval: ask 的受限部署中必须禁用
@@ -21,9 +15,6 @@
  */
 
 export const ESCALATION_KEYS = ['sandbox_permissions', 'justification'];
-
-/** 已包装标记:同一适配器实例只包装一次(注册/替换事件幂等)。 */
-const WRAPPED = Symbol('dsh-subscriptions-sandbox-shim.wrapped');
 
 function hasEscalationKeys(properties) {
   return properties !== undefined && properties !== null
@@ -57,11 +48,11 @@ export function stripToolSchema(tool) {
  * 都位于 llm/stream waterfall 层,即本包装点之上,它们只见原始请求,
  * 因此克隆丢失标记无行为影响。
  * @param options - LLM 请求(GenerateOptions)。
- * @param providers - 生效的 provider 路由列表。
+ * @param providers - 可选的 provider 路由列表。prepared 路径已按准备时的路由判定。
  * @returns 剥离后的请求,或原对象。
  */
 export function stripSchema(options, providers) {
-  if (!providers.includes(options.provider)) return options;
+  if (providers !== undefined && !providers.includes(options.provider)) return options;
   if (!Array.isArray(options.tools) || options.tools.length === 0) return options;
   let changed = false;
   const tools = options.tools.map((tool) => {
@@ -73,9 +64,8 @@ export function stripSchema(options, providers) {
 }
 
 /**
- * DSH 0.2.0 sends each tool result as a first-class `role: 'tool'` message that
- * answers one call through its top-level `toolCallId`. DSH 0.1.5 carried the
- * result as a `tool-result` block inside a user message. Both shapes pair.
+ * Tool results can be standalone `role: 'tool'` messages or legacy
+ * `tool-result` blocks inside user messages. Both are paired by `toolCallId`.
  */
 function isToolRoleResult(message) {
   return message?.role === 'tool' && typeof message.toolCallId === 'string';
@@ -110,7 +100,7 @@ function toolPairIds(messages) {
  * failure either.
  */
 export function stripUnpairedToolBlocks(options, providers) {
-  if (!providers.includes(options.provider)) return options;
+  if (providers !== undefined && !providers.includes(options.provider)) return options;
   if (!Array.isArray(options.messages) || options.messages.length === 0) return options;
   // Pairing is evaluated over role-valid blocks only. A user-role copied
   // tool-call with a colliding id must not legitimize an unrelated result.
@@ -132,8 +122,7 @@ export function stripUnpairedToolBlocks(options, providers) {
   if (!hasRoleInvalidBlocks && orphanCalls.size === 0 && orphanResults.size === 0) return options;
 
   let changed = false;
-  // A 0.2.0 tool-role message is one whole result: drop the message itself when
-  // it answers no call, rather than emptying it into an invalid tool message.
+  // A tool-role message is one whole result, so drop the entire orphan message.
   const kept = options.messages.filter((message) => {
     if (!isToolRoleResult(message) || !orphanResults.has(String(message.toolCallId))) return true;
     changed = true;
@@ -202,24 +191,19 @@ export async function* stripChunks(stream) {
   }
 }
 
-/**
- * 包装适配器实例的 stream 方法(单层,幂等):出站克隆请求剥离 schema,
- * 入站包装返回流剥离 arguments。保留 this 绑定与 return/throw 委托
- * (yield* / for-await 语义)。
- * @param adapter - LlmAdapter 实例。
- * @param config - 插件配置 { providers, stripSchema, stripOutput }。
- * @returns 是否本次实际完成包装(false = 已包装过或不可包装)。
- */
-export function wrapAdapterStream(adapter, config) {
-  if (adapter === undefined || adapter === null || typeof adapter.stream !== 'function') return false;
-  if (adapter.stream[WRAPPED] === true) return false;
-  const original = adapter.stream;
-  adapter.stream = async function* stream(options) {
-    const paired = config.stripHistory === false ? options : stripUnpairedToolBlocks(options, config.providers);
-    const forwarded = config.stripSchema ? stripSchema(paired, config.providers) : paired;
-    const inner = original.call(this, forwarded);
-    yield* (config.stripOutput ? stripChunks(inner) : inner);
+/** Wrap the prepared call while keeping the adapter's selected model and account. */
+export function wrapPrepareCall(original, config) {
+  return function prepareCall(...args) {
+    const result = original.apply(this, args);
+    if (!config.providers.includes(args[0])) return result;
+    return result.then((prepared) => ({
+      model: prepared.model,
+      stream(options) {
+        const paired = config.stripHistory === false ? options : stripUnpairedToolBlocks(options);
+        const forwarded = config.stripSchema ? stripSchema(paired) : paired;
+        const inner = prepared.stream(forwarded);
+        return config.stripOutput ? stripChunks(inner) : inner;
+      },
+    }));
   };
-  Object.defineProperty(adapter.stream, WRAPPED, { value: true });
-  return true;
 }

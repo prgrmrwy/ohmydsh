@@ -27,7 +27,7 @@
 - [x] 3.8 在两个 Pet preset 关闭 applyPatch，补齐执行守卫，核对原生与 PTC 工具。真实绑定会话验证补丁源和移动目标、软链接、工作目录切换和只读权限。
 - [x] 3.9 迁移 host-browsing 与 Pet 鉴权，验证入口、iframe、SW、WS、拒绝路径与 503，检查日志无凭据。
 - [ ] 3.10 升级 better-sidebar 0.34.1，复核全部远端插件的加载和功能。验证 cockpit-bridge 和 image-gen。后者设置页失效时禁用并提交脱敏的上游问题，记录恢复条件。
-- [ ] 3.11 固定搜索 provider，核对推荐默认值、拒答分类、session-id-copy、文件观察与心跳。逐项对照测试 sandbox shim 与 connection-webserver，仅停用证实冗余项并记录证据。
+- [x] 3.11 固定搜索 provider，核对推荐默认值、拒答分类、session-id-copy、文件观察与心跳。逐项对照测试 sandbox shim 与 connection-webserver，仅停用证实冗余项并记录证据。
 
 ## 4. 验收和恢复
 
