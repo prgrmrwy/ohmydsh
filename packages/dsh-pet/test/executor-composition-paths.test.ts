@@ -24,6 +24,8 @@ import path from 'node:path'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as PetStorage from '../src/host/storage/plugin.js'
@@ -35,7 +37,7 @@ import { ROUTES } from '../src/wire.js'
 
 interface TestRoute {
   path: string
-  handler: (req: never, res: never) => Promise<void> | void
+  handler: WebRoute['handler']
 }
 
 /** Drive one Pet HTTP route the way the Web client does. */
@@ -61,7 +63,8 @@ async function callRoute(
       payload = JSON.parse(text)
     },
   }
-  await route.handler(req as never, res as never)
+  const peer = new Peer(new Context(), { principal: { kind: 'owner' } })
+  try { await route.handler(req as never, res as never, peer) } finally { await peer.dispose() }
   return payload as { ok: boolean; data?: unknown; error?: string; message?: string }
 }
 
@@ -118,7 +121,7 @@ async function composeHost(): Promise<ComposedHost> {
       return () => {}
     },
   })
-  ctx.provide('connection', { requestRejection: () => undefined })
+  ctx.provide('connection', {})
   ctx.provide('workspaceRegistry', {
     create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
     list: () => [],

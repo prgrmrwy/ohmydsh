@@ -97,8 +97,9 @@ describe('clicking one capability leaves the others live', () => {
     host.setAttribute('data-shell-overlay', '')
     document.body.appendChild(host)
     const { PetOverlay } = await import('../src/client/overlay.js')
+    const root = createRoot(host)
     await act(async () => {
-      createRoot(host).render(
+      root.render(
         createElement(PetOverlay as never, {
           openSession: () => {},
           currentSource: { kind: 'session', sessionId: 's1' },
@@ -127,7 +128,10 @@ describe('clicking one capability leaves the others live', () => {
       expect(sector('ws')?.getAttribute('data-disabled')).not.toBe('true')
     }
 
-    release?.()
+    await act(async () => {
+      release?.()
+      root.unmount()
+    })
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
   })

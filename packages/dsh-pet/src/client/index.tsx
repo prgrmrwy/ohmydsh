@@ -14,7 +14,7 @@
 
 // Type-only: the ctx.uiWorkspace merge (DSH 0.2.0 navigation service).
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { createElement, useCallback, useSyncExternalStore } from 'react'
+import { createElement, useCallback, useSyncExternalStore, type JSX } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only merge: pulls the `shell.overlay` SlotMap declaration into this

@@ -13,22 +13,12 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { PetError, statusOf, toErrorBody } from './errors.js'
 import { MAX_REQUEST_BODY_BYTES } from '../wire.js'
 
-/** One exact route registration. */
-export interface RouteRegistration {
-  readonly path: string
-  readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
-}
-
-/** Official DSH Connection verdict for another Web route. */
-export type BrowserAuthRejection = 401 | 403 | undefined
-
-/** Minimal Connection auth surface required by Pet's raw HTTP routes. */
-export interface BrowserAuthFence {
-  requestRejection(req: IncomingMessage): BrowserAuthRejection
-}
+export type RouteRegistration = Pick<WebRoute, 'path' | 'handler'>
+type RequestPeer = Parameters<WebRoute['handler']>[2]
 
 /**
  * Write a JSON response with caching disabled.
@@ -46,60 +36,24 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
   res.end(encoded)
 }
 
-/**
- * Apply DSH's browser-session fence before a raw WebServer route dispatches.
- *
- * `requestRejection` is the same official seam used by API Gateway upgrade
- * routes in DSH 0.1.2-rc.1. Pet keeps the response deliberately minimal and
- * does not expose whether an exact management route exists.
- * @param fence - Active Host Connection service.
- * @param req - Incoming request.
- * @param res - Response owned on rejection.
- * @returns true only when the signed, authority-bound browser cookie is valid.
- */
-export function authorizeBrowserRequest(
-  fence: BrowserAuthFence,
-  req: IncomingMessage,
-  res: ServerResponse,
-): boolean {
-  const rejection = fence.requestRejection(req)
-  if (rejection === undefined) {
-    fenceAdmitted.add(req)
-    return true
-  }
-  res.writeHead(rejection, {
-    'cache-control': 'no-store',
-    'content-type': 'text/plain; charset=utf-8',
-  })
-  res.end(req.method === 'HEAD' ? undefined : rejection === 401 ? 'unauthorized' : 'forbidden')
-  return false
-}
-
-/**
- * Wrap a raw Pet route with DSH's persistent browser-session authentication.
- * @param route - Exact Pet route registration.
- * @param fence - Active Host Connection service.
- * @returns a registration safe to mount directly on Host WebServer.
- */
-export function withBrowserAuth(
-  route: RouteRegistration,
-  fence: BrowserAuthFence,
-): RouteRegistration {
+/** WebServer passes the Peer admitted by its official Connection authorizer. */
+export function withBrowserAuth(route: RouteRegistration): WebRoute {
   return {
+    kind: 'exact',
     path: route.path,
-    handler: async (req, res): Promise<void> => {
-      if (!authorizeBrowserRequest(fence, req, res)) return
-      await route.handler(req, res)
+    auth: 'required',
+    async handler(req, res, peer) {
+      if (peer === undefined || peer.signal.aborted || peer.principal.kind !== 'owner') {
+        const [status, message] = peer === undefined ? [503, 'authentication unavailable']
+          : peer.signal.aborted ? [401, 'unauthorized'] : [403, 'forbidden']
+        res.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
+        res.end(req.method === 'HEAD' ? undefined : message)
+        return
+      }
+      await route.handler(req, res, peer)
     },
   }
 }
-
-/**
- * Requests DSH's Connection fence admitted in this process. Pet's own check
- * accepts a non-loopback `Host` only for these, so a route mounted without the
- * fence stays loopback-only instead of silently trusting any authority.
- */
-const fenceAdmitted = new WeakSet<IncomingMessage>()
 
 /** Hostname of a lower-cased `Host` header, IPv6 unbracketed. */
 function hostnameOf(host: string): string {
@@ -118,12 +72,12 @@ function hostnameOf(host: string): string {
  * @param req - Incoming request.
  * @returns whether the request is trusted.
  */
-export function isTrustedRequest(req: IncomingMessage): boolean {
+export function isTrustedRequest(req: IncomingMessage, peer?: RequestPeer): boolean {
   const host = (req.headers.host ?? '').toLowerCase()
   const hostname = hostnameOf(host)
   const loopbackNames = new Set(['127.0.0.1', 'localhost', '::1'])
   const loopback = loopbackNames.has(hostname)
-  if (!loopback && (host === '' || !fenceAdmitted.has(req))) return false
+  if (!loopback && (host === '' || peer?.principal.kind !== 'owner' || peer.signal.aborted)) return false
 
   const origin = req.headers.origin
   if (origin === undefined || origin === 'null') return true
@@ -328,8 +282,8 @@ export function petRoute(
 ): RouteRegistration {
   return {
     path,
-    handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!isTrustedRequest(req)) {
+    handler: async (req, res, peer): Promise<void> => {
+      if (!isTrustedRequest(req, peer)) {
         // Fail closed without revealing whether the route exists.
         sendJson(res, 403, {
           ok: false,

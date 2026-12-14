@@ -2,11 +2,20 @@ import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, symlink
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { publishStopDescriptor, releaseStopDescriptor, type StopDescriptor } from '../src/host/locus/stop-preparation.js'
+import { publishStopDescriptor, releaseStopDescriptor, stopEndpoint, type StopDescriptor } from '../src/host/locus/stop-preparation.js'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return { ...actual, open: vi.fn(actual.open) }
+})
+
+it.each([[80, '127.0.0.1'], [34567, '127.0.0.1:34567']] as const)('publishes a canonical stop endpoint for port %i', async (port, host) => {
+  const h = await fixture()
+  const endpoint = stopEndpoint(port)
+  expect(endpoint.host).toBe(host)
+  expect(endpoint.origin).toBe(`http://${host}`)
+  await publishStopDescriptor(h.home, port, { ...h.descriptor, origin: endpoint.origin, authenticatedUrl: `${endpoint.origin}/?token=fixture` })
+  expect(JSON.parse(await readFile(join(h.directory, `${port}.json`), 'utf8')).origin).toBe(endpoint.origin)
 })
 
 const homes: string[] = []

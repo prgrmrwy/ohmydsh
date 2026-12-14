@@ -142,7 +142,7 @@ export async function loadPetHost(
       return () => {}
     },
   })
-  ctx.provide('connection', { requestRejection: () => undefined })
+  ctx.provide('connection', {})
   const projectRoot = await mkdtemp(path.join(tmpdir(), 'pet-project-'))
   await mkdir(path.join(home, 'attachments'), { recursive: true })
   ctx.provide('workspaceRegistry', {

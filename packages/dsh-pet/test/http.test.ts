@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
-import * as ConnectionPlugin from '@deepseek-ai/dsh-client-connection'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
+import { browserCookie, installBrowserAuth } from './support/browser-auth.js'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { describe, expect, it } from 'vitest'
 import {
@@ -85,48 +87,6 @@ describe('request trust', () => {
 
   it('accepts a matching loopback IPv6 origin', () => {
     expect(isTrustedRequest(request({ host: '[::1]:3080', origin: 'http://[::1]:3080' }))).toBe(true)
-  })
-})
-
-describe('hosts DSH itself trusts', () => {
-  /** Run one request through the fence wrapper and Pet's route. */
-  async function through(
-    headers: Record<string, string | undefined>,
-    verdict: 401 | 403 | undefined = undefined,
-  ) {
-    const res = response()
-    await withBrowserAuth(
-      petRoute('/dsh-pet/api/status', async () => ({ phase: 'ready' })),
-      { requestRejection: () => verdict },
-    ).handler(request(headers, '{}'), res)
-    return res
-  }
-
-  it('accepts a same-origin page on a host the DSH fence admitted', async () => {
-    const res = await through({ host: 'a.example.com', origin: 'https://a.example.com' })
-    expect(res.statusCode).toBe(200)
-    expect(res.payload).toEqual({ ok: true, data: { phase: 'ready' } })
-    expect((await through({ host: 'A.EXAMPLE.COM:8443', origin: 'https://a.example.com:8443' })).statusCode).toBe(200)
-  })
-
-  it('still rejects a cross-origin page even when the fence admitted the host', async () => {
-    for (const origin of ['https://evil.example', 'https://a.example.com:8443', 'http://localhost:3080', ':://bad']) {
-      const res = await through({ host: 'a.example.com', origin })
-      expect(res.statusCode).toBe(403)
-      expect(res.payload).toMatchObject({ ok: false, error: 'INVALID_REQUEST' })
-    }
-  })
-
-  it('stays loopback-only for a route mounted without the DSH fence', () => {
-    // No fence verdict, no trust: a forgotten wrapper cannot widen Pet.
-    expect(isTrustedRequest(request({ host: 'a.example.com', origin: 'https://a.example.com' }))).toBe(false)
-    expect(isTrustedRequest(request({ host: 'a.example.com' }))).toBe(false)
-  })
-
-  it('never reaches Pet when the fence refuses the host', async () => {
-    const res = await through({ host: 'a.example.com', origin: 'https://a.example.com' }, 403)
-    expect(res.statusCode).toBe(403)
-    expect(res.payload).toBe('forbidden')
   })
 })
 
@@ -249,115 +209,67 @@ describe('secret redaction', () => {
 })
 
 describe('browser auth fence', () => {
-  it('uses pinned Connection auth over real HTTP: no cookie 401, minted cookie 200', async () => {
-    const records = new Map<unknown, unknown>()
+  it('serves only authenticated GUI traffic and preserves official 401, 403 and 503', async () => {
     const ctx = new Context()
-    ctx.provide('credentials', {
-      async modifyRecord(key: unknown, mutate: (current: unknown) => Promise<unknown>) {
-        const next = await mutate(records.get(key))
-        if (next !== undefined) records.set(key, next)
-        return records.get(key)
-      },
-    })
-    const webFiber = ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
-    await webFiber
-    const connectionFiber = ctx.plugin(ConnectionPlugin)
-    await connectionFiber
-    ctx.webServer.register({
-      kind: 'exact',
-      ...withBrowserAuth(
-        petRoute('/dsh-pet/api/status', async () => ({ phase: 'ready' })),
-        ctx.connection,
-      ),
-    })
-    ctx.webServer.registerFallback((req, res) => {
-      if (!ctx.connection.authorizeIndex(req, res)) return
-      res.writeHead(200, { 'content-type': 'text/html' })
-      res.end('<!doctype html>')
-    })
-
-    const base = `http://127.0.0.1:${ctx.webServer.port}`
+    let dispatches = 0
     try {
-      const raw = await fetch(`${base}/dsh-pet/api/status`, { method: 'POST', body: '{}' })
-      expect(raw.status).toBe(401)
-      expect(await raw.text()).toBe('unauthorized')
-
-      const login = await fetch(ctx.connection.authenticatedUrl(base), { redirect: 'manual' })
-      expect(login.status).toBe(303)
-      const cookie = login.headers.get('set-cookie')?.split(';', 1)[0]
-      expect(cookie).toMatch(/^dsh-auth-/)
-
-      const gui = await fetch(`${base}/dsh-pet/api/status`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: base,
-          cookie: cookie!,
-        },
-        body: '{}',
-      })
+      await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+      const path = '/dsh-pet/api/status'
+      ctx.webServer.register(withBrowserAuth(petRoute(path, async () => {
+        dispatches++
+        return { phase: 'ready' }
+      })))
+      const base = `http://127.0.0.1:${ctx.webServer.port}`
+      const get = (headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers })
+      const unavailable = await get()
+      expect(unavailable.status).toBe(503)
+      expect(await unavailable.text()).toBe('authentication unavailable')
+      await installBrowserAuth(ctx)
+      const anonymous = await get()
+      expect(anonymous.status).toBe(401)
+      expect(await anonymous.text()).toBe('unauthorized')
+      const entries: WebEntryUrl[] = []
+      ctx.emit('webserver/entry-url', base, entries)
+      const urls = entries.filter(({ label, open }) => label === 'dsh web' && open)
+      expect(urls.length).toBe(1)
+      const cookie = await browserCookie(urls[0]!.url)
+      const wrongOrigin = await get({ cookie, origin: 'https://evil.example' })
+      expect(wrongOrigin.status).toBe(403)
+      expect(await wrongOrigin.text()).toBe('forbidden')
+      expect(dispatches).toBe(0)
+      const gui = await get({ cookie, origin: base, 'sec-fetch-site': 'same-origin' })
       expect(gui.status).toBe(200)
       expect(await gui.json()).toEqual({ ok: true, data: { phase: 'ready' } })
+      expect(dispatches).toBe(1)
     } finally {
-      await connectionFiber.dispose()
-      await webFiber.dispose()
+      await ctx.fiber.dispose()
     }
   })
 
-  it('returns 401 before dispatch for a loopback request without a browser cookie', async () => {
-    let dispatched = false
-    const route = withBrowserAuth(
-      petRoute('/dsh-pet/api/status', async () => {
-        dispatched = true
-        return { phase: 'ready' }
-      }),
-      { requestRejection: () => 401 },
-    )
-    const res = response()
-
-    await route.handler(request({ host: '127.0.0.1:3080' }), res)
-
-    expect(res.statusCode).toBe(401)
-    expect(res.payload).toBe('unauthorized')
-    expect(dispatched).toBe(false)
-  })
-
-  it('lets an authenticated GUI request reach the existing Pet trust and handler', async () => {
-    const route = withBrowserAuth(
-      petRoute('/dsh-pet/api/status', async () => ({ phase: 'ready' })),
-      { requestRejection: () => undefined },
-    )
-    const res = response()
-
-    await route.handler(
-      request({
-        host: '127.0.0.1:3080',
-        origin: 'http://127.0.0.1:3080',
-        cookie: 'dsh-auth-test=signed-browser-session',
-      }, '{}'),
-      res,
-    )
-
-    expect(res.statusCode).toBe(200)
-    expect(res.payload).toEqual({ ok: true, data: { phase: 'ready' } })
-  })
-
-  it('preserves the official 403 verdict before Pet dispatch', async () => {
-    let dispatched = false
-    const route = withBrowserAuth(
-      petRoute('/dsh-pet/api/status', async () => {
-        dispatched = true
-        return { phase: 'ready' }
-      }),
-      { requestRejection: () => 403 },
-    )
-    const res = response()
-
-    await route.handler(request({ host: 'evil.example.com' }), res)
-
-    expect(res.statusCode).toBe(403)
-    expect(res.payload).toBe('forbidden')
-    expect(dispatched).toBe(false)
+  it('requires a live owner Peer and independently enforces exact remote origins', async () => {
+    const ctx = new Context()
+    const owner = new Peer(ctx, { principal: { kind: 'owner' } })
+    const guest = new Peer(ctx, { principal: { kind: 'test-guest' } as never })
+    try {
+      const route = withBrowserAuth(petRoute('/dsh-pet/api/status', async () => ({ phase: 'ready' })))
+      async function send(peer: typeof owner | undefined, origin = 'https://a.example.com:8443') {
+        const res = response()
+        await route.handler(request({ host: 'A.EXAMPLE.COM:8443', origin }, undefined, 'GET'), res, peer)
+        return res
+      }
+      expect((await send(undefined)).statusCode).toBe(503)
+      expect((await send(guest)).statusCode).toBe(403)
+      for (const origin of ['https://evil.example', 'https://a.example.com', 'http://localhost:3080', ':://bad']) {
+        const res = await send(owner, origin)
+        expect(res.statusCode).toBe(403)
+        expect(res.payload).toMatchObject({ ok: false, error: 'INVALID_REQUEST' })
+      }
+      expect((await send(owner)).statusCode).toBe(200)
+      await owner.dispose()
+      expect((await send(owner)).statusCode).toBe(401)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 

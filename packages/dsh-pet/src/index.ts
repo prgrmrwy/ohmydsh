@@ -51,7 +51,8 @@ import { createLocusMediaPort, sweepMediaSpool, type LocusMediaPort } from './ho
 import { resolveFrameTools } from './host/channel/media-video.js'
 import { resolvePetLarkCliCompat } from './host/channel/lark-cli-compat.js'
 import { createPetRoutes } from './host/routes.js'
-import { withBrowserAuth } from './host/http.js'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
+import { sendJson, withBrowserAuth } from './host/http.js'
 import { createPetEnvContributor } from './host/shell-env.js'
 import { createPetSkillProvider, resolveInvocationSkill } from './host/skill-provider.js'
 import { createWorktreeProvider } from './host/worktree-adapter.js'
@@ -88,7 +89,7 @@ import {
 import { createExpiryScheduler } from './host/locus/expiry-scheduler.js'
 import { createRefusedReplyTracker } from './host/locus/refused-reply.js'
 import { createDisplayCache } from './host/locus/display-cache.js'
-import { StopPreparation, PET_PREPARE_STOP_ROUTE, publishStopDescriptor, releaseStopDescriptor } from './host/locus/stop-preparation.js'
+import { StopPreparation, PET_PREPARE_STOP_ROUTE, publishStopDescriptor, releaseStopDescriptor, stopEndpoint } from './host/locus/stop-preparation.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { petRoute } from './host/http.js'
 import { resumeModelFor } from './host/inquiry/resume-model.js'
@@ -196,8 +197,7 @@ export const inject = [
   'tools',
   'skills',
   'webServer',
-  // Raw WebServer routes do not inherit DSH browser-session auth. Requiring
-  // Connection lets every Pet management route use its official fence.
+  // Connection supplies the official WebServer authorizer.
   'connection',
 ]
 
@@ -277,28 +277,66 @@ export function apply(ctx: Context, config: Config = {}): void {
   void initialization.then(async () => {
     if (lifecycle.state.phase !== 'degraded' || progress.liveWorkStarted) return
     await publishDegradedStopper(ctx, paths)
-  }).catch((error: unknown) => petWarn(`degraded stop discovery unavailable: ${error instanceof Error ? error.message : String(error)}`))
+  }).catch(() => petWarn('degraded stop discovery unavailable'))
 }
 
 /** No-op stop preparation for a degraded Pet that has no intake, dispatch or owned children. */
 async function publishDegradedStopper(ctx: Context, paths: PetPaths): Promise<void> {
-  const controlPort = ctx.webServer.port
-  const profileName = ctx.get('profileContext')?.name
-  if (!(typeof controlPort === 'number' && Number.isInteger(controlPort) && controlPort > 0 && typeof profileName === 'string' && typeof ctx.connection.authenticatedUrl === 'function')) return
-  const identity = { hostPid: process.pid, bootId: randomUUID() }
-  const preparation = new StopPreparation(identity, { freeze: async () => {}, drain: async () => {}, resume: async () => {} })
-  ctx.effect(() => () => preparation.dispose(), 'dsh-pet: degraded shutdown preparation')
-  const origin = `http://127.0.0.1:${controlPort}`
-  await publishStopDescriptor(paths.dshHome, controlPort, {
-    v: 1, pid: identity.hostPid, bootId: identity.bootId, profile: profileName,
-    origin, authenticatedUrl: ctx.connection.authenticatedUrl(origin),
+  const preparation = new StopPreparation({ hostPid: process.pid, bootId: randomUUID() }, {
+    freeze: async () => {}, drain: async () => {}, resume: async () => {},
   })
-  ctx.effect(() => () => releaseStopDescriptor(paths.dshHome, controlPort, identity.bootId), 'dsh-pet: release degraded shutdown discovery')
+  await installStopPreparation(ctx, paths, preparation)
+}
+
+async function installStopPreparation(ctx: Context, paths: PetPaths, preparation: StopPreparation): Promise<void> {
+  const port = ctx.webServer.port
+  const profile = ctx.get('profileContext')?.name
+  if (profile !== 'web' || port === undefined || !Number.isSafeInteger(port) || port < 1 || port > 65535 || ctx.webServer.protocol !== 'http:') return
+
+  const { origin, host: authority } = stopEndpoint(port)
   const route = petRoute(PET_PREPARE_STOP_ROUTE, ({ body }) => preparation.request(body))
-  ctx.effect(() => {
-    const protectedRoute = withBrowserAuth(route, ctx.connection)
-    return ctx.webServer.register({ kind: 'exact', path: protectedRoute.path, handler: protectedRoute.handler })
-  }, `dsh-pet: ${route.path}`)
+  const protectedRoute = withBrowserAuth({
+    ...route,
+    handler(req, res, peer) {
+      if (req.headers.host !== authority || req.headers.origin !== origin) {
+        sendJson(res, 403, { ok: false, error: 'INVALID_REQUEST', message: 'Stop preparation requires its exact local origin' })
+        return
+      }
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'INVALID_REQUEST', message: 'Stop preparation requires POST' })
+        return
+      }
+      return route.handler(req, res, peer)
+    },
+  })
+  ctx.effect(() => () => preparation.dispose(), 'dsh-pet: shutdown preparation')
+  ctx.effect(() => ctx.webServer.register(protectedRoute), `dsh-pet: ${route.path}`)
+
+  const { hostPid, bootId } = preparation.identity
+  const publish = async () => {
+    const entries: WebEntryUrl[] = []
+    ctx.emit('webserver/entry-url', origin, entries)
+    const urls = entries.filter(entry => entry.open && entry.label === 'dsh web')
+    if (urls.length !== 1) throw new Error('Expected one official Web entry URL')
+    await publishStopDescriptor(paths.dshHome, port, {
+      v: 1, pid: hostPid, bootId, profile, origin, authenticatedUrl: urls[0]!.url,
+    })
+  }
+  let publication: Promise<void> | undefined
+  const publishPrivately = () => {
+    publication ??= publish().catch(() => petWarn('Pet shutdown discovery unavailable'))
+  }
+  ctx.effect(() => async () => {
+    if (publication === undefined) return
+    await publication
+    await releaseStopDescriptor(paths.dshHome, port, bootId)
+  }, 'dsh-pet: release shutdown discovery')
+  const ready = ctx.get('appReady' as never) as { onReady(callback: () => void): () => void } | undefined
+  if (ready !== undefined) ctx.effect(() => ready.onReady(publishPrivately), 'dsh-pet: publish shutdown discovery after Host boot')
+  else {
+    publishPrivately()
+    await publication
+  }
 }
 
 /**
@@ -3618,20 +3656,9 @@ async function initialize(
     },
     resume: async () => { await locusChannelController?.resumeAfterShutdown?.() },
   })
-  ctx.effect(() => () => stopPreparation.dispose(), 'dsh-pet: shutdown preparation')
-  const controlPort = ctx.webServer.port
-  const profileName = ctx.get('profileContext')?.name
-  if (typeof controlPort === 'number' && Number.isInteger(controlPort) && controlPort > 0 && typeof profileName === 'string' && typeof ctx.connection.authenticatedUrl === 'function') {
-    const origin = `http://127.0.0.1:${controlPort}`
-    await lifecycle.contain('Pet shutdown discovery', () => publishStopDescriptor(paths.dshHome, controlPort, {
-      v: 1, pid: stopIdentity.hostPid, bootId: stopIdentity.bootId, profile: profileName,
-      origin, authenticatedUrl: ctx.connection.authenticatedUrl(origin),
-    }))
-    // The descriptor carries a credential URL; never leave it behind this boot.
-    ctx.effect(() => () => releaseStopDescriptor(paths.dshHome, controlPort, stopIdentity.bootId), 'dsh-pet: release shutdown discovery')
-  }
+  await installStopPreparation(ctx, paths, stopPreparation)
 
-  for (const route of [...createPetRoutes({
+  for (const route of createPetRoutes({
     repository,
     capabilities,
     coordinator,
@@ -3728,18 +3755,8 @@ async function initialize(
         return undefined
       }
     },
-  }), petRoute(PET_PREPARE_STOP_ROUTE, ({ body }) => stopPreparation.request(body))]) {
-    ctx.effect(
-      () => {
-        const protectedRoute = withBrowserAuth(route, ctx.connection)
-        return ctx.webServer.register({
-          kind: 'exact',
-          path: protectedRoute.path,
-          handler: protectedRoute.handler,
-        })
-      },
-      `dsh-pet: ${route.path}`,
-    )
+  })) {
+    ctx.effect(() => ctx.webServer.register(withBrowserAuth(route)), `dsh-pet: ${route.path}`)
   }
 
   // Starts only when configuration says the channel is enabled, and stops

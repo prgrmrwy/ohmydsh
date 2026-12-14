@@ -7,7 +7,7 @@
  * never blocks the app underneath.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type JSX } from 'react'
 import { PetApiError, petApi } from './api.js'
 import {
   fitLabel,

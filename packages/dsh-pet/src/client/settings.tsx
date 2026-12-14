@@ -11,7 +11,7 @@
  * browser-supplied owner identity: Host authority is fail-closed.
  */
 
-import type { ReactNode } from 'react'
+import type { JSX, ReactNode } from 'react'
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   DEFAULT_GLYPH,

@@ -12,15 +12,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PET_HOST_ATTRIBUTE } from '../src/client/index.js'
 
-afterEach(() => {
+const cleanups: Array<() => void> = []
+afterEach(async () => {
+  for (const dispose of cleanups.splice(0).reverse()) dispose()
+  // React 19 schedules work after unmount. Keep jsdom alive for that turn.
+  await new Promise<void>(resolve => setImmediate(resolve))
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
-  // Earlier cases in this file apply the bundle without disposing, so their
-  // style tags would otherwise accumulate and make a later "is it gone?"
-  // assertion read the previous case's leftovers.
-  for (const style of document.head.querySelectorAll('style[data-plugin="dsh-pet"]')) {
-    style.remove()
-  }
 })
 
 /**
@@ -54,12 +52,11 @@ function fakeContext(): {
     },
     get: () => undefined,
   }
-  return {
-    ctx: ctx as unknown as Record<string, unknown>,
-    dispose: () => {
-      for (const stop of disposers.reverse()) stop()
-    },
+  const dispose = () => {
+    for (const stop of disposers.splice(0).reverse()) stop()
   }
+  cleanups.push(dispose)
+  return { ctx, dispose }
 }
 
 function hosts(): Element[] {

@@ -1,6 +1,7 @@
 /** Real Pet entry + Cordis/Storage/Tools: exercise Host wiring, not helper replicas. */
 import { mkdir, mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises'
-import WebServer from '@deepseek-ai/dsh-host-webserver'
+import WebServer, { type WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
+import { browserCookie, installBrowserAuth } from './support/browser-auth.js'
 import { PET_PREPARE_STOP_ROUTE } from '../src/host/locus/stop-preparation.js'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -106,14 +107,13 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     }), detachSession: async () => {},
   }
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  await installBrowserAuth(ctx)
   // Cordis 4.1 hands out a per-caller traceable proxy for `ctx.webServer`; a spy installed on that
   // proxy is not seen by the child fibers that call `register` through their own proxy. Spy on the
   // underlying service object, which every caller reaches.
   const webServerService = (ctx.webServer as unknown as Record<symbol, unknown>)[Symbol.for('cordis.original')] as typeof ctx.webServer
   const registerRoute = webServerService.register.bind(webServerService)
   vi.spyOn(webServerService, 'register').mockImplementation(route => { routes.push(route); return registerRoute(route) })
-  const authentication = { requestRejection: vi.fn((_request: unknown): 401 | 403 | undefined => undefined), authenticatedUrl: (origin: string) => `${origin}/?token=fixture-only` }
-  ctx.provide('connection', authentication)
   ctx.provide('profileContext', { name: 'web', dir: home })
   ctx.provide('workspaceRegistry', { list: () => [workspace, petWorkspace], get: (id: string) => id === 'ws-pet' ? petWorkspace : id === 'ws' ? workspace : undefined, create: async () => petWorkspace, archivedSessionIds: [], archiveSession: async () => {} })
   ctx.provide('sessions', { list: () => [...sessions.values()], get: (id: string) => sessions.get(id), flush: async () => true })
@@ -217,7 +217,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
     return { logs, routes, ctx, home, capability: () => capability }
   }
   await ctx.plugin(petPlugin, { home, version: 'test' })
-  await vi.waitFor(() => expect(routes.length).toBeGreaterThan(0))
+  await vi.waitFor(() => expect(routes.some((route: any) => route.path === '/dsh-pet/api/status')).toBe(true))
   expect(capability).toMatchObject({ status: 'available' })
   const repository = new LocusRepositoryV20(ctx.storage.domain.get(PET_DOMAIN_NAME) as never)
   await ctx.storage.domain.get(PET_DOMAIN_NAME)!.table('locus_mains').put('main', {
@@ -225,7 +225,7 @@ async function host(options: { readonly degradeLate?: boolean; readonly withoutO
   })
   const controller = (capability as channelCapability.AvailableLocusChannelCapability).controller
   const execute = (agent: any, name: string) => runTool(ctx, { agent, name, callId: `call-${name}` as never, arguments: {}, signal: new AbortController().signal })
-  return { ctx, home, project, authentication, workspace, petWorkspace, agentFactoryContext, repository, main, ordinary, agents, sessions, start, queue, sendMessage, drain, controller, replyToTarget, controlMessage, execute, firstTool: (fn: typeof firstTool) => { firstTool = fn }, apiReturned: () => apiReturned }
+  return { ctx, home, project, workspace, petWorkspace, agentFactoryContext, repository, main, ordinary, agents, sessions, start, queue, sendMessage, drain, controller, replyToTarget, controlMessage, execute, firstTool: (fn: typeof firstTool) => { firstTool = fn }, apiReturned: () => apiReturned }
 }
 
 /** v20: one group row (owns M and the workspace) and, for a topic, a topic row under it. */
@@ -248,20 +248,38 @@ function admit(h: Awaited<ReturnType<typeof host>>, endpoint: { chatId: string; 
   })
 }
 
-async function ownerRoute(h: { readonly ctx: Context }, route: string, body: Record<string, unknown>) {
-  const origin = `http://127.0.0.1:${h.ctx.webServer.port}`
-  const response = await fetch(`${origin}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify(body) })
+function originOf(ctx: Context) {
+  return `http://127.0.0.1:${ctx.webServer.port}`
+}
+
+async function ownerRoute(h: { readonly ctx: Context }, route: string, body: Record<string, unknown>, headers: HeadersInit = {}) {
+  const origin = originOf(h.ctx)
+  const requestHeaders = new Headers({ 'content-type': 'application/json', origin })
+  const overrides = new Headers(headers)
+  if (!overrides.has('cookie')) {
+    const entries: WebEntryUrl[] = []
+    h.ctx.emit('webserver/entry-url', origin, entries)
+    requestHeaders.set('cookie', await browserCookie(entries.find(entry => entry.open && entry.label === 'dsh web')!.url))
+  }
+  overrides.forEach((value, name) => requestHeaders.set(name, value))
+  const response = await fetch(`${origin}${route}`, { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) })
   const text = await response.text()
   let result
   try { result = JSON.parse(text) } catch { result = text }
   return { status: response.status, body: result }
 }
-async function stopRequest(h: { readonly ctx: Context; readonly home: string }, action = 'prepare', extra: Record<string, unknown> = {}) {
+
+async function stopDescriptor(h: { readonly ctx: Context; readonly home: string }) {
   const filename = path.join(h.home, 'run', 'dsh-pet-stop', `${h.ctx.webServer.port}.json`)
-  const descriptor = JSON.parse(await readFile(filename, 'utf8'))
-  expect((await stat(filename)).mode & 0o777).toBe(0o600)
+  await vi.waitFor(async () => expect((await stat(filename)).mode & 0o777).toBe(0o600))
   expect((await stat(path.dirname(filename))).mode & 0o777).toBe(0o700)
-  return ownerRoute(h, PET_PREPARE_STOP_ROUTE, { v: 1, action, nonce: 'host-stop-request', expectedHostPid: descriptor.pid, expectedBootId: descriptor.bootId, deadlineAt: Date.now() + 10_000, ...extra })
+  return JSON.parse(await readFile(filename, 'utf8'))
+}
+
+async function stopRequest(h: { readonly ctx: Context; readonly home: string }, action = 'prepare', extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
+  const descriptor = await stopDescriptor(h)
+  const cookie = headers.cookie ?? await browserCookie(descriptor.authenticatedUrl)
+  return ownerRoute(h, PET_PREPARE_STOP_ROUTE, { v: 1, action, nonce: 'host-stop-request', expectedHostPid: descriptor.pid, expectedBootId: descriptor.bootId, deadlineAt: Date.now() + 10_000, ...extra }, { ...headers, cookie })
 }
 
 describe('actual Host three-tier assembly', () => {
@@ -310,8 +328,8 @@ describe('actual Host three-tier assembly', () => {
 
   it('authenticates and rejects foreign wire fields before freezing or draining', async () => {
     const h = await host()
-    h.authentication.requestRejection.mockReturnValueOnce(401)
-    expect((await stopRequest(h)).status).toBe(401)
+    expect((await stopRequest(h, 'prepare', {}, { cookie: '' })).status).toBe(401)
+    expect((await stopRequest(h, 'prepare', {}, { origin: 'https://evil.example' })).status).toBe(403)
     expect(await h.controller.runWhileActive!(async () => true)).toBe(true)
     expect((await stopRequest(h, 'prepare', { childSessionId: 'ordinary' })).status).toBe(400)
     expect((await stopRequest(h, 'prepare', { expectedHostPid: process.pid + 1 })).status).toBe(400)
@@ -358,8 +376,8 @@ describe('actual Host three-tier assembly', () => {
       await domain.table('loci').put('chat\x1fomt', { endpoint: { chatId: 'chat', threadId: 'omt' }, locusId: 'orphan-topic', sessionId: 's1', state: 'not-created', accessMode: 'read-only', revision: 0, createdAt: 1, updatedAt: 1 })
     }
     const h: any = await host({ seedBeforeStart: orphanTopic })
-    const descriptor = JSON.parse(await readFile(path.join(h.home, 'run', 'dsh-pet-stop', `${h.ctx.webServer.port}.json`), 'utf8'))
-    expect(descriptor).toMatchObject({ v: 1, pid: process.pid })
+    const descriptor = await stopDescriptor(h)
+    expect({ v: descriptor.v, pid: descriptor.pid }).toEqual({ v: 1, pid: process.pid })
     expect(await stopRequest(h, 'prepare')).toMatchObject({ body: { ok: true, data: { phase: 'prepared', bootId: descriptor.bootId, hostPid: process.pid } } })
     expect(await stopRequest(h, 'status')).toMatchObject({ body: { data: { phase: 'prepared' } } })
     expect(await stopRequest(h, 'resume')).toMatchObject({ body: { ok: true, data: { phase: 'active' } } })

@@ -16,6 +16,8 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import Storage, { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as PetStorage from '../src/host/storage/plugin.js'
@@ -55,7 +57,6 @@ function stubServices(
     tools?: unknown
     sessionController?: unknown
     workspaceRegistry?: unknown
-    connection?: { requestRejection(req: unknown): 401 | 403 | undefined }
   } = {},
 ): void {
   ctx.provide('webServer', {
@@ -64,7 +65,7 @@ function stubServices(
       return () => {}
     },
   })
-  ctx.provide('connection', overrides.connection ?? { requestRejection: () => undefined })
+  ctx.provide('connection', {})
   ctx.provide('workspaceRegistry', overrides.workspaceRegistry ?? {
     create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
     list: () => [],
@@ -130,17 +131,16 @@ function stubServices(
 async function composeHost(options: {
   withSqlite?: boolean
   settleMs?: number
-  connection?: { requestRejection(req: unknown): 401 | 403 | undefined }
 } = {}): Promise<{
   ctx: Context
   home: string
-  routes: { path: string; handler?: (req: never, res: never) => Promise<void> | void }[]
+  routes: { path: string; handler?: WebRoute['handler'] }[]
 }> {
   const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-  const routes: { path: string; handler?: (req: never, res: never) => Promise<void> | void }[] = []
+  const routes: { path: string; handler?: WebRoute['handler'] }[] = []
   const ctx = new Context()
   await ctx.plugin(Storage)
-  stubServices(ctx, routes, options.connection === undefined ? {} : { connection: options.connection })
+  stubServices(ctx, routes)
 
   // The profile's default JSON-equivalent backend.
   await ctx.plugin({
@@ -218,7 +218,7 @@ describe('plugin entry shape', () => {
  * Skill first — exactly as a user would.
  */
 async function registerSkill(
-  routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[],
+  routes: { path: string; handler: WebRoute['handler'] }[],
   skillName: string,
 ): Promise<void> {
   const { mkdtemp, writeFile } = await import('node:fs/promises')
@@ -246,37 +246,17 @@ describe('Host service loads through the loader', () => {
     for (const route of paths) expect(route.startsWith('/dsh-pet/api/')).toBe(true)
   })
 
-  it('applies the real Connection browser-auth fence to every exact route', async () => {
-    let authChecks = 0
-    const { routes } = await composeHost({
-      connection: {
-        requestRejection: () => {
-          authChecks += 1
-          return 401
-        },
-      },
-    })
+  it('registers every exact management route with required WebServer auth', async () => {
+    const { routes } = await composeHost()
+    expect(routes.length).toBeGreaterThan(0)
+    for (const route of routes) expect(route).toMatchObject({ kind: 'exact', auth: 'required' })
     const status = routes.find(route => route.path === ROUTES.status)
-    expect(status?.handler).toBeTypeOf('function')
-
     let statusCode: number | undefined
-    let payload: string | undefined
-    await status!.handler!(
-      { method: 'POST', headers: { host: '127.0.0.1:3080' } } as never,
-      {
-        writeHead(status: number) {
-          statusCode = status
-          return this
-        },
-        end(body: string) {
-          payload = body
-        },
-      } as never,
-    )
-
-    expect(authChecks).toBe(1)
-    expect(statusCode).toBe(401)
-    expect(payload).toBe('unauthorized')
+    await status!.handler!({ method: 'GET', headers: { host: '127.0.0.1:8080' } } as never, {
+      writeHead(code: number) { statusCode = code; return this },
+      end() {},
+    } as never)
+    expect(statusCode).toBe(503)
   })
 
   it('creates its owner-only state tree under the given DSH home', async () => {
@@ -317,7 +297,7 @@ describe('Host service loads through the loader', () => {
 
 /** Drive one Pet route through its real handler. */
 async function callRoute(
-  route: { handler: (req: never, res: never) => Promise<void> | void },
+  route: { handler: WebRoute['handler'] },
   body: unknown,
 ): Promise<{ ok: boolean; data?: unknown; error?: string; message?: string }> {
   const req = {
@@ -338,25 +318,26 @@ async function callRoute(
       payload = JSON.parse(text)
     },
   }
-  await route.handler(req as never, res as never)
+  const peer = new Peer(new Context(), { principal: { kind: 'owner' } })
+  try { await route.handler(req as never, res as never, peer) } finally { await peer.dispose() }
   return payload as { ok: boolean; data?: unknown; error?: string; message?: string }
 }
 
 describe('a real Invocation scopes its executor Agent', () => {
   it('creates the executor with the Pet allowlist composition attached', async () => {
     const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-    const routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[] = []
+    const routes: { path: string; handler: WebRoute['handler'] }[] = []
     const createdAgents: { sessionId: string; setup?: unknown; meta?: { cwd?: string } }[] = []
 
     const ctx = new Context()
     await ctx.plugin(Storage)
     ctx.provide('webServer', {
-      register: (route: { path: string; handler: (req: never, res: never) => Promise<void> }) => {
+      register: (route: { path: string; handler: WebRoute['handler'] }) => {
         routes.push(route)
         return () => {}
       },
     })
-    ctx.provide('connection', { requestRejection: () => undefined })
+    ctx.provide('connection', {})
     ctx.provide('workspaceRegistry', {
       create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
       list: () => [],
@@ -443,19 +424,19 @@ describe('a real Invocation scopes its executor Agent', () => {
 describe('dispatch uses the ordinary Agent lifecycle', () => {
   it('submits a real UserMessage through followup and flushes at the idle boundary', async () => {
     const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-    const routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[] = []
+    const routes: { path: string; handler: WebRoute['handler'] }[] = []
     const followups: unknown[] = []
     let idleAwaited = 0
 
     const ctx = new Context()
     await ctx.plugin(Storage)
     ctx.provide('webServer', {
-      register: (route: { path: string; handler: (req: never, res: never) => Promise<void> }) => {
+      register: (route: { path: string; handler: WebRoute['handler'] }) => {
         routes.push(route)
         return () => {}
       },
     })
-    ctx.provide('connection', { requestRejection: () => undefined })
+    ctx.provide('connection', {})
     ctx.provide('workspaceRegistry', {
       create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
       list: () => [],
@@ -577,18 +558,18 @@ describe('dispatch uses the ordinary Agent lifecycle', () => {
 describe('archiving from the Pet route syncs the executor session', () => {
   it('archives the executor through the real route, not just the record', async () => {
     const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-    const routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[] = []
+    const routes: { path: string; handler: WebRoute['handler'] }[] = []
     const archivedSessions: string[] = []
 
     const ctx = new Context()
     await ctx.plugin(Storage)
     ctx.provide('webServer', {
-      register: (route: { path: string; handler: (req: never, res: never) => Promise<void> }) => {
+      register: (route: { path: string; handler: WebRoute['handler'] }) => {
         routes.push(route)
         return () => {}
       },
     })
-    ctx.provide('connection', { requestRejection: () => undefined })
+    ctx.provide('connection', {})
     ctx.provide('workspaceRegistry', {
       create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
       list: () => [],
@@ -684,18 +665,18 @@ describe('archiving from the Pet route syncs the executor session', () => {
 describe('provider routability is proven before an executor is created', () => {
   it('refuses an Invocation whose configured provider is not routable', async () => {
     const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-    const routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[] = []
+    const routes: { path: string; handler: WebRoute['handler'] }[] = []
     const createdAgents: unknown[] = []
 
     const ctx = new Context()
     await ctx.plugin(Storage)
     ctx.provide('webServer', {
-      register: (route: { path: string; handler: (req: never, res: never) => Promise<void> }) => {
+      register: (route: { path: string; handler: WebRoute['handler'] }) => {
         routes.push(route)
         return () => {}
       },
     })
-    ctx.provide('connection', { requestRejection: () => undefined })
+    ctx.provide('connection', {})
     ctx.provide('workspaceRegistry', {
       create: async (p: string) => ({ id: 'ws-pet', path: p, title: 'DSH Pet' }),
       list: () => [],
@@ -1212,7 +1193,7 @@ describe('owner-facing locus management is served by the real routes', () => {
   /** Compose Pet and seed two locus generations on one endpoint. */
   async function hostWithLoci(options: { scopeRuntime?: boolean } = {}) {
     const home = await mkdtemp(path.join(tmpdir(), 'pet-loader-'))
-    const routes: { path: string; handler: (req: never, res: never) => Promise<void> | void }[] = []
+    const routes: { path: string; handler: WebRoute['handler'] }[] = []
     const ctx = new Context()
     await ctx.plugin(Storage)
     const modes = new Map<string, string>()
@@ -1279,12 +1260,13 @@ describe('owner-facing locus management is served by the real routes', () => {
       ctx.provide('subagents', {
         startActivation: async () => ({ childId: SessionId('child-live'), messageId: MessageId('message-1') }),
         getProvider: () => ({ inheritsParentContext: false }),
-        listChildren: async (_parentSessionId: string) => {
+        rootOf: agent => agent,
+        listDescendants: async (_parentSessionId: string) => {
           return [{
-            id: 'child-live', childSessionId: 'child-live', parentSessionId: 'main-live', kind: 'child', mode: 'continuable',
+            id: 'child-live', parentId: 'main-live', depth: 1, kind: 'child', mode: 'continuable',
           }]
         },
-        [Symbol.for('dsh.subagent.deliverPrompt')]: async () => 'message-1',
+        prompt: async () => ({ messageId: MessageId('message-1') }),
       })
     }
 
@@ -1472,8 +1454,9 @@ describe('startup reconciliation runs against the real runtime', () => {
     ctx.provide('subagents', {
       startActivation: async () => ({ childId: SessionId('child-live'), messageId: MessageId('message-1') }),
       getProvider: () => ({ inheritsParentContext: false }),
-      listChildren: async () => [],
-      [Symbol.for('dsh.subagent.deliverPrompt')]: async () => 'message-1',
+      rootOf: agent => agent,
+      listDescendants: async () => [],
+      prompt: async () => ({ messageId: MessageId('message-1') }),
     })
 
     await ctx.plugin({
@@ -1620,7 +1603,8 @@ describe('the unified Feishu channel stays gated on real capabilities', () => {
     ctx.provide('subagents', {
       startActivation: async () => ({ childId: SessionId('child-live'), messageId: MessageId('message-1') }),
       getProvider: () => ({ inheritsParentContext: false }),
-      listChildren: async () => [],
+      rootOf: agent => agent,
+      listDescendants: async () => [],
     })
     // Capture the sink Pet actually writes to. Pet reports through `console`
     // rather than `ctx.logger`, because the Host logger's output never reaches

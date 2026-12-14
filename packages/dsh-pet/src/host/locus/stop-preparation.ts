@@ -143,6 +143,11 @@ export class StopPreparation {
   dispose(): void { this.closed = true }
 }
 
+/** Use the same default-port normalization as the launcher's HTTP request. */
+export function stopEndpoint(port: number): URL {
+  return new URL(`http://127.0.0.1:${port}`)
+}
+
 export interface StopDescriptor {
   readonly v: 1
   readonly pid: number
@@ -178,9 +183,10 @@ async function existingDescriptor(boundary: PrivateBoundary, target: string, add
 /** Publish a private discovery cache. Consumers must authenticate and recheck live identity. */
 export async function publishStopDescriptor(home: string, port: number, descriptor: StopDescriptor): Promise<void> {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) reject('Invalid stop descriptor port')
-  const origin = new URL(descriptor.origin)
-  const authenticated = new URL(descriptor.authenticatedUrl)
-  if (origin.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || Number(origin.port) !== port || authenticated.origin !== origin.origin || origin.username || origin.password) reject('Invalid stop descriptor origin')
+  const origin = URL.parse(descriptor.origin)
+  const entry = URL.parse(descriptor.authenticatedUrl)
+  if (origin === null || origin.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) || Number(origin.port || 80) !== port || origin.origin !== descriptor.origin) reject('Invalid stop descriptor origin')
+  if (entry === null || entry.origin !== origin.origin || entry.username || entry.password || entry.hash) reject('Invalid stop descriptor entry URL')
   const body = `${JSON.stringify(descriptor)}\n`
   if (Buffer.byteLength(body) > PRIVATE_FILE_MAX_BYTES) reject('Stop descriptor is too large')
   const boundary = await stopPrivateBoundary(await realpath(home), true)
