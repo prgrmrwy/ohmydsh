@@ -14,10 +14,12 @@ dsh-cockpit-bridge ──provide──▶ shim ──register──▶ dsh-workt
 
 ## 安装
 
-与两端一起安装：[dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.4.0（以 GitHub Release tarball 分发）和 `dsh-worktree-session`。
+与两端一起安装：[dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.4.0（以 GitHub Release tarball 分发）和 `dsh-worktree-session`。bridge 版本按宿主选择：DSH 0.3 用 0.7.x，DSH 0.2 用 0.6.5。
 
 ```sh
-dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.4/dsh-cockpit-bridge-0.6.4.tgz
+# DSH 0.3 宿主
+dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.7.0/dsh-cockpit-bridge-0.7.0.tgz
+# DSH 0.2 宿主改用：https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.5/dsh-cockpit-bridge-0.6.5.tgz
 dsh plugin --profile web add dsh-cockpit-worktree-open-shim
 ```
 
@@ -36,7 +38,7 @@ Worktree Session 是通用插件，不应知道 dsh-cockpit；dsh-cockpit-bridge
 
 ## 前置条件与已知边界
 
-- 需要 `dsh-cockpit-bridge >= 0.4.0`（本仓当前 pin 0.6.4）；旧版 bridge 不提供该服务，shim 会静默不生效。
+- `editorOpen` 接口需要 `dsh-cockpit-bridge >= 0.4.0`；旧版 bridge 不提供该服务，shim 会静默不生效。
 - 宿主机需要安装 VS Code Remote-SSH，并能用 Cockpit 设备登记的 SSH config alias 连接目标设备。
 - 未安装 Remote-SSH 时 URI 可能被静默丢弃；包含点号的目录名可能被 VS Code URI handler 判断为文件。
 

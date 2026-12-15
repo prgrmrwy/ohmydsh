@@ -14,10 +14,12 @@ dsh-cockpit-bridge ──provide──▶ shim ──register──▶ dsh-workt
 
 ## Install
 
-Install it next to both ends: [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.4.0 (distributed as a GitHub Release tarball) and `dsh-worktree-session`.
+Install it next to both ends: [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.4.0 (distributed as a GitHub Release tarball) and `dsh-worktree-session`. Pick the bridge release by host version: DSH 0.3 needs bridge 0.7.x, DSH 0.2 uses 0.6.5.
 
 ```sh
-dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.4/dsh-cockpit-bridge-0.6.4.tgz
+# DSH 0.3 hosts
+dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.7.0/dsh-cockpit-bridge-0.7.0.tgz
+# DSH 0.2 hosts: https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.5/dsh-cockpit-bridge-0.6.5.tgz
 dsh plugin --profile web add dsh-cockpit-worktree-open-shim
 ```
 
@@ -36,7 +38,7 @@ Worktree Session is a generic plugin and must not know about dsh-cockpit; dsh-co
 
 ## Prerequisites and known limits
 
-- Requires `dsh-cockpit-bridge >= 0.4.0` (this repository currently pins 0.6.4); an older bridge does not provide the service and the shim silently does nothing.
+- Requires `dsh-cockpit-bridge >= 0.4.0` for the `editorOpen` API; an older bridge does not provide the service and the shim silently does nothing.
 - The host machine needs VS Code Remote-SSH installed and must be able to reach the target device through the SSH config alias registered for the Cockpit device.
 - Without Remote-SSH the URI may be silently dropped; a directory name containing a dot may be treated as a file by the VS Code URI handler.
 

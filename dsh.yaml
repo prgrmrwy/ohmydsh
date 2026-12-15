@@ -350,23 +350,22 @@ customizations:
     enabled: true
     brief: 本地服务 tab(经 DSH Host 同源代理在侧栏打开 Host 本机 127.0.0.1:端口,跨机免建隧道)
     note: '自研,spec sidebar-local-service-browser。「本地服务」tab 经 Host 代理访问回环端口，支持 localhost 和 [::1]。Host 在 DSH 同源 server 加 /dsh-local-service 代理、WebSocket 入口与 index 历史守卫(tapIndex);请求须有 DSH 会话且 Sec-Fetch-Site 同源,只连 Host 回环并排除 DSH 端口。信任面:被代理页面与 DSH 同源,可调用 DSH API(D9),只开信任的服务;代理 cookie 会被浏览器发往你电脑同一回环主机的其它本机服务(D4 残余风险)。已知例外:Worker、嵌套 iframe、未受控时 window.stop 前已解析的脚本;跨文档后退先向 DSH 同名路径发一次 GET。仅 Chromium;需 DSH>=0.3.0-rc.1 且 <0.4.0-0,依赖 better-sidebar(缺失不激活)。升级复核 HTTP 与 WebSocket 的 owner Peer、登录撤销时关闭隧道、来源校验、tapIndex 顺序、fallback 行为和 registerTab。回滚:enabled:false → dsh build → 重启;残留 SW 见包 README。'
-  # 0.3 暂缓驾驶舱和两个 shim。待正式版本通过会话状态快照验证后再恢复。
   # 自研(remote):驾驶舱桥接 — DSH web 客户端上报会话点击给本机 dsh-cockpit
   - id: dsh-cockpit-bridge
     type: package
     source: remote
-    spec: 'https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.5/dsh-cockpit-bridge-0.6.5.tgz'
+    spec: 'https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.7.0/dsh-cockpit-bridge-0.7.0.tgz'
     name: dsh-cockpit-bridge
-    version: 0.6.5
-    enabled: false
+    version: 0.7.0
+    enabled: true
     brief: 驾驶舱桥接(会话点击上报 + 0.1.2 待审批/提问观测,顶栏完成提醒自动清除)
-    note: '自研,https://github.com/prgrmrwy/dsh-cockpit(MIT),GitHub release tarball。纯 web client:把会话打开确认、完成未读状态与待审批/提问快照上报本机驾驶舱,并向两个 cockpit-*-shim 提供 cockpitBridge.forwards 等服务名;只传 sessionId 等标识符与协议元数据,不碰内容/设置/凭据;驾驶舱不可达时静默降级。每台接驾驶舱的机器都装,0.6.4 起须配 dsh-cockpit 服务端 2f51565 及之后,否则完成未读上报被忽略;0.6.5 只改设置导航图标(改用官方 settings.section.icon,删除按 label 标记行 + 伪元素 + MutationObserver),协议与服务名不变。升级复核:与驾驶舱服务端版本配对,及两个 shim 所用服务名;旧 portForward 消费者不可回退到 0.5.2。回滚:spec/version 改回上一 release tarball → dsh build → 刷新设备页面。 tarball SHA256 a46e2f251c54dafa71e16e9e9783756725f56735f6d2a2128d854368e4ffa152'
+    note: '自研,https://github.com/prgrmrwy/dsh-cockpit(MIT),GitHub release tarball。纯 web client:把会话打开确认、完成未读状态与待审批/提问快照上报本机驾驶舱,并向两个 cockpit-*-shim 提供 cockpitBridge.forwards 等服务名;只传 sessionId 等标识符与协议元数据,不碰内容/设置/凭据;驾驶舱不可达时静默降级。每台接驾驶舱的机器都装,0.6.4 起须配 dsh-cockpit 服务端 2f51565 及之后,否则完成未读上报被忽略。0.7.0 只支持 DSH >=0.3.0-rc.1 <0.4.0-0:注入 0.3 拆出的独立服务 uiSession.sessionStatus 才能上报官方状态快照,协议与服务名不变;DSH 0.2.x 机器用 0.6.5。升级复核:与驾驶舱服务端版本配对,及两个 shim 所用服务名;旧 portForward 消费者不可回退到 0.5.2。回滚:0.3 上出问题时停用本条与两个 shim → dsh build → 重启,0.6.5 在 0.3 上不上报状态,不能作为回退版本。 tarball SHA256 72de4ff583f94de20a20c797f7da0fee6ebddecb32ea00658d1b66d0d4510d21'
   # 自研(local):仅承载 cockpit bridge → Worktree Session 打开行为的部署侧耦合
   - id: cockpit-worktree-open-shim
     type: package
     source: local
     version: 0.1.0
-    enabled: false
+    enabled: true
     brief: 驾驶舱远程编辑器能力接入 Worktree Session(可移除 shim)
     note: '自研,change open-worktree-in-remote-editor(spec cockpit-worktree-open-shim)。纯 Web client shim,无 Host 能力/网络通道/业务状态:运行时探测完整服务名 cockpitBridge.editorOpen 与 worktreeSession.openHandler,两端齐备时把前者原样注册给后者,两端互不依赖;任一端缺失即静默无效,ws 回落 vscode://file。不校验或改写路径,无认证。前置:dsh-cockpit-bridge >=0.4.0 + 宿主机 VS Code Remote-SSH。升级复核:升 bridge 后确认 editorOpen 契约未变;只用 ctx.get("cockpitBridge.editorOpen"),禁用 ctx.get("cockpitBridge").editorOpen(会强制 inject)。移除:删除本条 → dsh build → 重启,两端均无需迁移。'
   # 自研(local):仅承载 cockpit bridge → dsh-memex 卡片浏览地址的部署侧耦合
@@ -374,7 +373,7 @@ customizations:
     type: package
     source: local
     version: 0.2.0
-    enabled: false
+    enabled: true
     brief: 驾驶舱端口发布能力接入 dsh-memex 卡片浏览(可移除 shim)
     note: '自研,change upgrade-dsh-0-2-0-runtime(spec cockpit-memex-browse-shim)。纯 Web client adapter:把 cockpitBridge.forwards 接给 dshMemex.browseAddress,两端互不引用、无顶层 inject。按设备端口单飞 acquire,只交付 ready 的当前地址(最多等 15 秒,不缓存 URL);仅 CockpitForwardsError code=local-device 回落 localhost,unavailable/网络/业务错误原样传播;已接线的 bridge 消失时保持 fail-closed,避免远端静默误路由。须配 bridge >=0.6.1(已删旧 portForward,不能搭配 shim 0.1.1)。升级复核:bridge 的 forwards 契约。移除:删除本条即解耦;回滚旧 shim 必须同时回滚 bridge 到旧服务版本。'
   # 第三方(remote):OpenCode Go 400 MissingSessionID 补丁(社区插件,非官方;官方适配发布后评估移除)
