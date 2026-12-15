@@ -359,7 +359,7 @@ customizations:
     version: 0.7.0
     enabled: true
     brief: 驾驶舱桥接(会话点击上报 + 0.1.2 待审批/提问观测,顶栏完成提醒自动清除)
-    note: '自研,https://github.com/prgrmrwy/dsh-cockpit(MIT),GitHub release tarball。纯 web client:把会话打开确认、完成未读状态与待审批/提问快照上报本机驾驶舱,并向两个 cockpit-*-shim 提供 cockpitBridge.forwards 等服务名;只传 sessionId 等标识符与协议元数据,不碰内容/设置/凭据;驾驶舱不可达时静默降级。每台接驾驶舱的机器都装,0.6.4 起须配 dsh-cockpit 服务端 2f51565 及之后,否则完成未读上报被忽略。0.7.0 只支持 DSH >=0.3.0-rc.1 <0.4.0-0:注入 0.3 拆出的独立服务 uiSession.sessionStatus 才能上报官方状态快照,协议与服务名不变;DSH 0.2.x 机器用 0.6.5。升级复核:与驾驶舱服务端版本配对,及两个 shim 所用服务名;旧 portForward 消费者不可回退到 0.5.2。回滚:0.3 上出问题时停用本条与两个 shim → dsh build → 重启,0.6.5 在 0.3 上不上报状态,不能作为回退版本。 tarball SHA256 72de4ff583f94de20a20c797f7da0fee6ebddecb32ea00658d1b66d0d4510d21'
+    note: '自研,https://github.com/prgrmrwy/dsh-cockpit(MIT),GitHub release tarball。纯 web client:把会话打开确认、完成未读状态与待审批/提问快照上报本机驾驶舱,并向两个 cockpit-*-shim 提供 cockpitBridge.forwards 等服务名;只传 sessionId 等标识符与协议元数据,不碰内容/设置/凭据;驾驶舱不可达时静默降级。0.6.4 起须配 dsh-cockpit 服务端 2f51565 及之后。0.7.0 只支持 DSH >=0.3.0-rc.1 <0.4.0-0,注入 0.3 独立服务 uiSession.sessionStatus 上报状态快照;0.2.x 机器用 0.6.5。升级复核:服务端版本配对及两个 shim 所用服务名。回滚:停用本条与两个 shim → dsh build → 重启,0.6.5 在 0.3 上不上报状态。 tarball SHA256 72de4ff583f94de20a20c797f7da0fee6ebddecb32ea00658d1b66d0d4510d21'
   # 自研(local):仅承载 cockpit bridge → Worktree Session 打开行为的部署侧耦合
   - id: cockpit-worktree-open-shim
     type: package
