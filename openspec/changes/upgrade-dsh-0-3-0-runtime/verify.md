@@ -205,6 +205,12 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 
 - 在独立合成副本的用量面板选择清除 Codex，确认框显示 “Clear Codex usage history?”、“Stored usage windows of 2 account(s)” 和 “This cannot be undone.”。数量与有历史的两个账号吻合，文案未明说涵盖该 provider 的所有账号。取消时零清除请求，历史和认证文件字节不变。再次确认仅发一笔指定 Codex、不含账号字段的请求，返回 200。两个 Codex 账号的历史均清除，Claude 历史和认证文件逐字节不变。浏览器关闭，Host 正常退出。
 
+### Connector 独立发布与完整组合诊断（2026-12-15）
+
+- 旧主线 `2be1305c` 模拟回流后 `npm ci --dry-run` 失败，运行契约从 14/14 降至 12/14。经用户批准，[主仓暂停 Connector 的三个自动步骤](https://github.com/prgrmrwy/ohmydsh/commit/4ccb20a0e0d502d0f70ab154f59fa84a81eb7f9e)，其余六个镜像不变。暂缓期间不要重跑旧同步或手动触发主仓该包的 Release package。合入 0.3 时须先协调独立库已发布历史、保留本地官方模型目录测试，再显式恢复三项条件所暂停的步骤。保留已发布标签。
+- [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 合并为 `d8e624a0`，文件树与独立验证一致。按用户选择，在独立库仅修改版本与变更日志，`ff05537b` 的 [v0.8.0](https://github.com/prgrmrwy/dsh-magpie-connector/releases/tag/v0.8.0) 通过 [发布工作流](https://github.com/prgrmrwy/dsh-magpie-connector/actions/runs/49491346901)。独立候选类型检查、构建、669 项测试通过。npm `latest` 为 0.8.0，`gitHead`、SRI、来源证明中的仓库、工作流、标签、提交及摘要与实物一致。GitHub 附件与 npm 包逐字节一致，SHA256 `e13348b41c68506b6c0ce8cc95fea18cf2eaf2804a2415e9ce7b486717732640`。在 Node 24.22.3 与 0.3.0-rc.1 依赖下隔离安装正式包并导入 Host 入口。已[通知 #22](https://github.com/prgrmrwy/dsh-magpie-connector/issues/22#issuecomment-7727771959)。DSH 0.2.x 保持 0.7.7。
+- 合成清单只替换订阅为 0.11.1，恢复 Cockpit 三项，沿用本地 Connector，27 个 bundle 构建 73→0。第二份独立构建因空间不足中止，改为复制首份未启动的基线并重定位绝对路径。两组分别调试后实跑，均使用相同的浏览器状态观察器。两份安装树中 bridge 客户端字节相同。原版 0.6.5 在官方状态经历运行、完成未读和切回清除时发送 0 次快照。仅在浏览器响应中补入 `uiSession.sessionStatus` 依赖后，收到 5 次快照，覆盖同一会话三个阶段。两组均验证了握手、远程编辑器 URI 捕获、Memex 转发地址复用和设置行。每组两笔正文和两笔自动标题均返回 200，停服后端口空闲且描述符消失。仅回环替身，无真实 SSH、驾驶舱或共享记忆库。3.10、4.2 仍待可分发修复和可安全迁移的订阅方案。
+
 ## 离线升级与恢复（4.3）
 
 - 从 `0fa79220` 的工作区清单和依赖锁用 `npm ci --ignore-scripts` 重建旧依赖。两版使用官方 AgentLoop 和进程内合成模型，各进程退出后才复制。旧 0.2.2-rc.1 写入 v4 zstd 事件 12 条，合成配置、清单、会话锁和日志逐文件校验 SHA-256。0.3.0-rc.1 从独立副本读回首轮，`workingDirectory.set` 写入第 13 条不可忽略的 `workspace-root/change`。完成下一轮后另存候选，独立进程读回 28 条和目录投影。旧版仅打开由备份完整恢复的另一目录，续聊后冷读 22 条。日志摘要前缀依次为切换前与恢复前 `a67d132e3f9b`、候选 `1449bfa320c7`、旧版续聊后 `e63d0c79ee01`。
