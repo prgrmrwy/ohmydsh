@@ -342,7 +342,7 @@ AUTO SHALL 只处理注册表中有策略匹配的主模型：主模型 id 去�
 - **THEN** 同回合请求复用原 depth、Jev 请求数不增加；子任务使用记录中的 route、不调用 Jev；任何记录都未因预设变化被改写或比对；下一用户回合的 Jev 请求使用 `effort-as-verification` 的 questions
 
 ### Requirement: 旧配置与旧记录只读兼容
-配置文件中的 `policy`、`mainEfforts`、`childRoutes` SHALL 在读取时被忽略：不影响任何路由，不使设置状态变为 `invalid`。设置读取响应 SHALL 以 `deprecated` 数组（按字母序）列出文件中存在的这些键；设置页在该数组非空时 SHALL 显示说明：这些旧映射已不再生效，下次保存设置时移除。保存设置 SHALL 不再写出这些键；提交含这些键的补丁 SHALL 按未知字段拒绝，配置文件字节不变。会话状态文件中的 `previous` 字段 SHALL 继续可读，系统不再写入新值。`judgements.jsonl` SHALL 不再被写入，保留供用量报告只读。`label` 端点收到 `label` 参数时 SHALL 返回 4xx 且不写入任何文件。子会话决策记录读取时 SHALL 只额外接受三个历史键 `version`（值为 1）、`policyVersion`（字符串）、`mappingVersion`（字符串），读取后丢弃；其它未知键、形状错误、身份不符一律 fail closed；写入 SHALL 严格校验，不含历史键。
+配置文件中的 `policy`、`mainEfforts`、`childRoutes` SHALL 在读取时被忽略：不影响任何路由，不使设置状态变为 `invalid`。设置读取响应 SHALL 以 `deprecated` 数组（按字母序）列出文件中存在的这些键；设置页在该数组非空时 SHALL 显示说明：这些旧映射已不再生效，下次保存设置时移除。保存设置 SHALL 不再写出这些键；提交含这些键的补丁 SHALL 按未知字段拒绝，配置文件字节不变。会话状态文件中的 `previous` 字段 SHALL 继续可读，系统不再写入新值。`judgements.jsonl` SHALL 不再被写入，保留供用量报告只读。`label` 端点收到 `label` 参数时 SHALL 返回 4xx 且不写入任何文件。子会话决策记录读取时 SHALL 只额外接受三个历史键 `version`（值为 1）、`policyVersion`（字符串）、`mappingVersion`（字符串），读取后丢弃；其它未知键、形状错误、身份不符一律 fail closed；写入 SHALL 严格校验，不含历史键。DSH 0.3 升级后，已有决策记录的 `path: "teammate"` SHALL 继续可读，并按既有身份、恢复和请求门禁处理，无需迁移该字段；经 `subagent` 新建的受管子会话（含 Team 成员）初始记录的 `path` SHALL 为 `ordinary`。
 
 #### Scenario: 旧映射配置不影响路由并在保存时移除
 - **GIVEN** 配置文件为 `{policy: "legacy", decisionToast: true, mainEfforts: {codex: {simple: "medium"}}, childRoutes: {claude: {simple: {model: "claude-haiku-5-5", reasoningEffort: "high"}}}}`；AUTO 主会话主模型 `claude-opus-5-5`，Jev 判 depth `baseline`
@@ -368,6 +368,11 @@ AUTO SHALL 只处理注册表中有策略匹配的主模型：主模型 id 去�
 - **GIVEN** 子会话已有绑定标记，记录文件被删除，或绑定标记内容与 id 不符
 - **WHEN** 该子会话发出请求
 - **THEN** 请求被拒绝，模型请求与 Jev 请求数均为 0，不重新判断、不继承父会话配置
+
+#### Scenario: 旧 teammate 决策按原 route 恢复
+- **GIVEN** 旧 Team 成员已有合法绑定和 `path: "teammate"` 的 applied 决策记录，直接父身份一致且既有请求门禁允许该 route
+- **WHEN** 升级到 DSH 0.3 后读取该决策，并恢复该子会话发出下一次请求
+- **THEN** 记录可读，保留 `path: "teammate"`，请求使用原 route，Jev 请求数为 0
 
 ### Requirement: 子任务路由预览工具
 系统 SHALL 注册 Host 工具 `route_subagent`，参数 `{task: string, provider: string, model?: string, reasoning_effort?: string, path?: "ordinary" | "fork" | "teammate"}`；`provider` 为任意非空字符串，不设枚举。描述 SHALL 说明：该工具是可选预览，派发不需要先调用它；它只给出推荐，不代表已应用，推荐结果不应作为显式参数传给官方工具；正式自动路由在官方 fresh 创建工具创建的精确子会话首次请求前独立完成；会把脱敏任务文本发送给所选决策服务。
@@ -403,7 +408,7 @@ AUTO SHALL 在目录、子任务路由、预览工具与持久化恢复中保持
 - **THEN** 第一次返回该模型与 `high`；第二次与第四次返回非错误的 `status: fallback`；第三次返回该模型与 `low`；四次调用共发出 2 次 Jev 请求；任何一次都不返回其它模型
 
 ### Requirement: 用户回合与 Jev 输入
-系统 SHALL 只在 step 1 的 `agent/pre-step` 中、先执行 `await next()` 得到 `PreStepDecision` 后判定主会话用户回合并请求 Jev：结果为 `reject` 时 MUST NOT 请求 Jev、MUST NOT 记录本回合决定；结果为 `enter` 时只使用其 `messages`。**合格消息**为该次领取消息中 `source.kind` 严格等于 `"user"` 的消息；其它来源（含 `agent-instructions`、`plugin`、`plugin:<id>`、`runtime-context`、`time-context`、`skill-catalog`）与缺失 `source` 的消息 MUST NOT 贡献输入。合格消息数为 0 的回合不是用户回合，沿用上一用户回合的 depth 且不请求 Jev；首个用户回合之前无 depth 时不改写。分类输入为合格消息按领取顺序、消息内按块顺序的 `text` 块文本，以 `"\n"` 连接，经 `redact` 后取 `.slice(0, 8000)`；非文本块不贡献。决定 SHALL 按 (agent, turn) 保存，同回合后续请求（含同 turn/step 的错误重试）复用该决定。`origin = "subagent"` 会话 MUST NOT 走主会话判断；其路由只按「AUTO 决策与执行」处理；判断输入为绑定窗口中创建它的官方工具调用（`subagent`、`spawn_teammate`）参数里的任务文本 `prompt`，即子会话首条 user 消息的内容，运行体为子会话注入的非 user 消息不贡献输入。同一绑定窗口内由插件另建的子会话无法与工具调用区分，沿用已接受的绑定限制。
+系统 SHALL 只在 step 1 的 `agent/pre-step` 中、先执行 `await next()` 得到 `PreStepDecision` 后判定主会话用户回合并请求 Jev：结果为 `reject` 时 MUST NOT 请求 Jev、MUST NOT 记录本回合决定；结果为 `enter` 时只使用其 `messages`。**合格消息**为该次领取消息中 `source.kind` 严格等于 `"user"` 的消息；其它来源（含 `agent-instructions`、`plugin`、`plugin:<id>`、`runtime-context`、`time-context`、`skill-catalog`）与缺失 `source` 的消息 MUST NOT 贡献输入。合格消息数为 0 的回合不是用户回合，沿用上一用户回合的 depth 且不请求 Jev；首个用户回合之前无 depth 时不改写。分类输入为合格消息按领取顺序、消息内按块顺序的 `text` 块文本，以 `"\n"` 连接，经 `redact` 后取 `.slice(0, 8000)`；非文本块不贡献。决定 SHALL 按 (agent, turn) 保存，同回合后续请求（含同 turn/step 的错误重试）复用该决定。`origin = "subagent"` 会话 MUST NOT 走主会话判断；其路由只按「AUTO 决策与执行」处理；判断输入为绑定窗口中创建它的官方 `subagent` 工具调用（含 Team 模式下的 fresh 创建）参数里的任务文本 `prompt`，即子会话首条 user 消息的内容，运行体为子会话注入的非 user 消息不贡献输入。同一绑定窗口内由插件另建的子会话无法与工具调用区分，沿用已接受的绑定限制。
 
 #### Scenario: 步骤被拒时不请求 Jev
 - **GIVEN** 会话为 `AUTO`，下游 pre-step listener 对 step 1 返回 `{kind: reject}`
@@ -658,18 +663,18 @@ AUTO SHALL 在目录、子任务路由、预览工具与持久化恢复中保持
 
 ### Requirement: AUTO 受管子会话范围
 
-AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 或 fresh `spawn_teammate` 工具执行上下文（AsyncLocalStorage）内，以 `source = "startup"` 创建、且 `parentSession` 等于执行该工具的会话的子会话。判定在子会话 `agent/created` 时一次完成：此刻根会话须为 AUTO、直接父会话 provider 须可读，并同步采样父配置。记录字段 `parentSelection` 形状为 `{provider: string, model?: string, reasoningEffort?: string}`，provider 非空，缺少模型或 effort 时相应退化候选不可用；该字段对新建初始记录必填，旧记录读取允许缺失，旧无 route 的 recommended 冷恢复直接 interrupted，不从现有父配置补造快照。已有 `.bound` 或 `source` 不是 `startup`（含 resume）时 MUST NOT 重写绑定。
+AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 工具执行上下文（AsyncLocalStorage）内，以 `source = "startup"` 创建、且 `parentSession` 等于执行该工具的会话的子会话。DSH 0.3 已移除官方 `spawn_teammate`，Team 模式下的 fresh 成员也经 `subagent` 创建并按同一规则判定；AUTO MUST NOT 因 `spawn_teammate` 工具名开启绑定窗口。判定在子会话 `agent/created` 时一次完成：此刻根会话须为 AUTO、直接父会话 provider 须可读，并同步采样父配置。记录字段 `parentSelection` 形状为 `{provider: string, model?: string, reasoningEffort?: string}`，provider 非空，缺少模型或 effort 时相应退化候选不可用；该字段对新建初始记录必填，旧记录读取允许缺失，旧无 route 的 recommended 冷恢复直接 interrupted，不从现有父配置补造快照。已有 `.bound` 或 `source` 不是 `startup`（含 resume）时 MUST NOT 重写绑定。
 
-**已知限制（用户 2026-10-28 确认接受）**：官方 0.2.0-rc.2 没有能把工具调用与目标子会话一一对应的接缝。实测（`scripts/probe-managed-identity.mjs`）表明：工具执行窗口内若有插件以同一父会话直接创建子会话（含会发布 `subagent/catalog` 的服务直建），它与工具目标不可区分，会被一并视为受管。系统 MUST 在文档与 `childRouting` 说明中如实写明该限制，MUST NOT 声称能区分。窗口之外创建的插件子会话（如 Pet locus 按飞书消息创建）不受影响。
+**已知限制（用户 2026-10-28 确认接受）**：官方 0.2.0-rc.2 的实测（`scripts/probe-managed-identity.mjs`）表明工具调用与目标子会话无法一一对应。DSH 0.3 继续按工具窗口、同父与 startup 绑定：工具执行窗口内若有插件以同一父会话直接创建子会话（含会发布 `subagent/catalog` 的服务直建），它与工具目标不可区分，会被一并视为受管。系统 MUST 在文档与 `childRouting` 说明中如实写明该限制，MUST NOT 声称能区分。窗口之外创建的插件子会话（如 Pet locus 按飞书消息创建）不受影响。
 
-其余 `origin = "subagent"` 会话（官方工具 ALS 上下文外插件直接创建的子会话，如 Pet locus、根会话为 MANUAL 时创建的子会话、`subagent_fork` 或 fork `spawn_teammate` 创建的子会话、父 provider 无法读取的子会话）SHALL 原样放行：MUST NOT 请求 Jev、MUST NOT 改写请求、MUST NOT 写决策记录或绑定标记、MUST NOT 抛错；`childRouting` 返回 `{status: "unsupported"}`。根会话之后切到 `AUTO` MUST NOT 使这些子会话变为受管。孙会话按同一规则判定，provider 与模型锚定其直接父会话。
+其余 `origin = "subagent"` 会话（官方工具 ALS 上下文外插件直接创建的子会话，如 Pet locus、根会话为 MANUAL 时创建的子会话、`subagent_fork` 创建的子会话（含 Team 模式）、父 provider 无法读取的子会话）SHALL 原样放行：MUST NOT 请求 Jev、MUST NOT 改写请求、MUST NOT 写决策记录或绑定标记、MUST NOT 抛错；`childRouting` 返回 `{status: "unsupported"}`。根会话之后切到 `AUTO` MUST NOT 使这些子会话变为受管。孙会话按同一规则判定，provider 与模型锚定其直接父会话。
 
 受管子会话的完整性问题 SHALL 继续 fail closed（拒绝请求，不重新判断、不继承）：绑定标记存在但记录缺失或损坏、记录 `parentId` 与会话 `parentSession` 不符、已绑定 route 与实际请求头不符。
 
 #### Scenario: 官方工具创建的子会话受管
 - **GIVEN** 根会话 R 为 `AUTO`，provider `claude`、模型 `claude-opus-5-5`；目录与允许列表含 `claude-haiku-5-5`（支持 `low..xhigh`）；Jev 返回 bounded/baseline
-- **WHEN** R 经官方 `subagent` 工具创建子会话 C，C 发出第 1 个请求
-- **THEN** C 有绑定标记与决策记录；请求为 `claude` / `claude-haiku-5-5` / `medium`；记录状态为 `applied`
+- **WHEN** R 分别在普通模式和 Team 模式下经官方 `subagent` 工具 fresh 创建子会话 C，C 发出第 1 个请求
+- **THEN** 两种模式下 C 均有绑定标记与 `path: "ordinary"` 的决策记录；请求为 `claude` / `claude-haiku-5-5` / `medium`；记录状态为 `applied`
 
 #### Scenario: 插件直接创建的子会话原样放行
 - **GIVEN** 根会话 R 为 `AUTO`
@@ -683,7 +688,7 @@ AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 或 fresh `spawn_
 
 #### Scenario: fork 子会话与父会话一致
 - **GIVEN** 根会话 R 为 `AUTO`，本回合 AUTO 已把 R 的 effort 设为 `high`
-- **WHEN** R 经官方 `subagent_fork` 创建子会话 F，F 发出第 1 个请求
+- **WHEN** R 分别在普通模式和 Team 模式下经官方 `subagent_fork` 创建子会话 F，F 发出第 1 个请求
 - **THEN** 工具执行不抛错；F 的请求与官方合成配置深度相等；Jev 请求数不增加；F 无记录文件
 
 #### Scenario: 孙会话以直接父会话为锚
@@ -703,13 +708,13 @@ AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 或 fresh `spawn_
 
 #### Scenario: 工具窗口外创建的插件子会话不被接管
 - **GIVEN** 根会话为 AUTO，官方 `subagent` 工具已执行完毕
-- **WHEN** 插件随后分别以 `agents.create` 与 `subagents.startContinuable` 创建同父子会话 L1、L2，各进入首轮
+- **WHEN** 插件随后分别以 `agents.create` 与 `subagents.startActivation` 创建同父子会话 L1、L2，各进入首轮
 - **THEN** L1、L2 无绑定标记与记录，Jev 请求数为 0，请求与官方合成配置深度相等
 
 #### Scenario: 同窗口同父插件旁支一并受管且如实说明
 - **GIVEN** 根会话 R 为 AUTO、父 provider 可读；目录、允许列表和 effort 支持目标 route；Jev 固定返回 bounded/baseline
-- **WHEN** 分别在官方 `subagent` 与 fresh `spawn_teammate` 的 ALS 上下文内，在实际工具目标创建之前，以 R 为父调用 `subagents.startContinuable` 创建 startup 插件旁支 L，再让 L 发出首个请求
-- **THEN** 两种工具各自的 L 均有绑定标记与记录，并进入受管首次路由；`childRouting(L).scopeNote` 恰为“按官方工具 ALS 上下文、同父与 startup 绑定；不能区分同窗口插件旁支，旁支可能一并受管。”；不以有无 `subagent/catalog` 决定绑定
+- **WHEN** 分别在普通模式和 Team 模式下，在官方 `subagent` 的 ALS 上下文内、实际工具目标创建之前，以 R 为父调用 `subagents.startActivation` 创建 startup 插件旁支 L，再让 L 发出首个请求
+- **THEN** 两种模式各自的 L 均有绑定标记与记录，并进入受管首次路由；`childRouting(L).scopeNote` 恰为“按官方工具 ALS 上下文、同父与 startup 绑定；不能区分同窗口插件旁支，旁支可能一并受管。”；不以有无 `subagent/catalog` 决定绑定
 
 #### Scenario: provider 与父配置在绑定边界同步采样
 - **GIVEN** 官方工具入口时父配置为 A/Ma/Ea，子会话 `agent/created` 前已变为 B/Mb/Eb
@@ -727,7 +732,7 @@ AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 或 fresh `spawn_
 - **THEN** 请求被拒绝，模型请求与 Jev 请求数均为 0
 
 ### Requirement: 子任务路由退化链
-受管子会话首次请求前，系统 SHALL 按以下顺序确定 route。记 P 为 provider（显式指定值，否则为创建快照中的父 provider），M0、E0 为创建快照中的父模型与 effort，“目录”指 P 的实时目录，“可用”指：该 provider/model 在目录中、在官方子会话允许列表中（状态须为 enabled）、在父会话 captured allowlist（存在时）中，且 effort 属于该模型支持序列并不超过 effort 上限。允许列表 MUST 对每个候选校验，包括 M0；系统 MUST NOT 为任何模型豁免允许列表。
+受管子会话首次请求前，系统 SHALL 按以下顺序确定 route。记 P 为 provider（显式指定值，否则为创建快照中的父 provider），M0、E0 为创建快照中的父模型与 effort，“目录”指 P 的实时目录，“可用”指：该 provider/model 在目录中、在官方子会话允许列表中（以运行体当前公开的允许路由为准；读取接口缺失、抛错或返回非预期形状时，该列表视为不可用，所有候选按不可用处理并照常告警，MUST NOT 静默放行）、在父会话 captured allowlist（存在时）中，且 effort 属于该模型支持序列并不超过 effort 上限。允许列表 MUST 对每个候选校验，包括 M0；系统 MUST NOT 为任何模型豁免允许列表。
 1. **能力槽**：未显式指定模型且 M0 的家族已知时，按「模型家族策略注册表」的能力槽解析规则在目录中找槽位模型。effort 取显式 effort，否则按 depth 计算；候选可用则采用。
 2. **保持模型、按 depth 调 effort**：第 1 步未采用时，模型取显式模型，否则 M0；effort 取显式 effort，否则按 depth 计算；可用则采用。
 3. **父会话 effort**：仅当**未显式指定 effort**、第 2 步因按 depth 计算的 effort 不可得或不可用而未采用时，以第 2 步的模型与 E0 组成候选；可用则采用。
@@ -810,6 +815,16 @@ AUTO SHALL 只路由**受管子会话**：在官方 `subagent` 或 fresh `spawn_
 - **GIVEN** 受管子会话 C 的 high route 首次请求通过核验，provider 返回可重试错误，`agent/request-error` 返回 retry
 - **WHEN** 重试前 effort cap 降为 medium（或允许列表撤销该目标、目录不可用）
 - **THEN** 重试那次的 `agent/request` 核验抛出可诊断错误，第二次 adapter 调用次数为 0；route 与 C 的选择不变
+
+#### Scenario: 目标运行体上允许列表按官方接口读取
+- **GIVEN** 运行体为 DSH 0.3，官方子会话允许列表仅含父模型 M0，实时目录、effort 上限及已有父快照均允许该选择，Jev 判断成功且无显式覆盖
+- **WHEN** 根会话为 `AUTO`，派发一个受管子会话
+- **THEN** 系统从官方当前允许路由读出 M0 可用，按退化链得到 route；记录的 `reason` 不是 `no-usable-route`
+
+#### Scenario: 允许列表接口不可读时不放行
+- **GIVEN** 官方允许列表的读取接口缺失、抛错或返回无效结构，首次派发时没有显式模型或 effort，Jev 判断成功且仍处于 AUTO
+- **WHEN** 派发受管子会话
+- **THEN** 没有任何候选被视为可用，写入 `status: "unsupported"` 与 `reason: "no-usable-route"` 并告警；请求不被改写
 
 ### Requirement: 子任务未路由告警
 退化链到达第 4 步时，系统 SHALL：以 Host logger 写一条 warn，只含子会话 id 与 `reason`，MUST NOT 含任务文本或凭据；在根会话的状态响应中返回 `childNotice = {id, childId, reason, at}`（仅内存，只保留最近一条，`id` 单调递增）。面板 SHALL 显示“最近子任务未路由：<reason>（按 DSH 默认运行）”。`decisionToast` 为 true 且出现新的 `childNotice.id` 时，client SHALL 以与决策提示相同的位置与时长显示该文本一次。`childNotice` MUST NOT 计入 `decision`，不改变「决策提示」中“判断失败不记录新决策”的规则。

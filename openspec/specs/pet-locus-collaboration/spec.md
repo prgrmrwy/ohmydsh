@@ -37,7 +37,9 @@
 
 子会话需要决策时 SHALL 直接向当前飞书入口发问，后续 at 回答 SHALL 在同一子会话继续。歧义回答 SHALL 澄清，不自动解释为授权。模型 turn 结束 MUST NOT 被显示为整个项目完成，也 MUST NOT 单独完成 current Delivery。Host 超时推进 SHALL 继续复用同一个 child session及其历史，MUST NOT 自动重建 session 或更换入口行的 `sessionId`。
 
-子会话的运行体驻留 SHALL NOT 被当作入口可用性的一部分。运行体 MAY 在子会话空闲且 inbox 为空时释放它（这是常态而非故障），因此宿主 MUST 以「按需冷恢复该 durable child」的方式取得其 live session 与策略，MUST NOT 因「当前不在内存中」判定该 child 不可用、把入口置为 `invalid` 或另建 child。宿主 MUST NOT 依赖借出子会话 Session 的兼容能力：需要 live agent 的操作（如就地改沙箱、回读）只在子会话常驻时经 `ctx.agents.get` 进行，否则延后到下一次 `agent/created`；投递经官方 `startContinuable`（首条）与官方 Host prompt 队列（后续，官方负责冷恢复）。
+子会话的运行体驻留 SHALL NOT 被当作入口可用性的一部分。运行体 MAY 在子会话空闲且 inbox 为空时释放它（这是常态而非故障），因此宿主 MUST 以「按需冷恢复该 durable child」的方式取得其 live session 与策略，MUST NOT 因「当前不在内存中」判定该 child 不可用、把入口置为 `invalid` 或另建 child。宿主 MUST NOT 依赖借出子会话 Session 的兼容能力：需要 live agent 的操作（如就地改沙箱、回读）只在子会话常驻时经 `ctx.agents.get` 进行，否则延后到下一次 `agent/created`。首条经官方 `subagents.startActivation` 随新建实例入队，关联证明见「子会话在首条消息到达时创建」。
+
+后续 Delivery（含追问）投递前，Host SHALL 核对目标的官方 subagent 来源及其绑定的直接父，通过官方 `subagents.prompt` 以 `delivery: "queue"` 排到同一 child 的下一独立轮。Host SHALL 核对目标 child 的认领来源为 `user`、认领的 inbox UUID 等于 prompt 回执的 `messageId`，并将该 UUID 持久绑定到对应 Delivery。忙时和冷恢复的官方集成测试 SHALL 另核对认领来源的 `rpcId` 与此次请求的 `requestId` 一致。冷恢复 SHALL 保留同一来源、关联和排队语义，由官方唤醒原 child。MUST NOT 使用 `steer` 或产生 `agent-message` 的 `sendMessage` 投递后续业务请求。
 
 #### Scenario: 普通资料发布
 - **WHEN** 成员发送 PRD、Figma、会议资料但未 at bot
@@ -62,7 +64,12 @@
 #### Scenario: 业务结算后下一条仍为独立轮次
 - **GIVEN** current A 已业务结算，但其运行 turn 尚未结束，消息 B 已在 backlog；父回复经 `sendMessage` 只续进 A
 - **WHEN** Host 派发 B
-- **THEN** B 经官方 Host `queuePrompt` 以 `user` 来源排入独立后续轮次，持久绑定 B 自己的 inbox UUID；不使用 `steer` 并入 A，不把父回复认作 B 的投递证据
+- **THEN** B 经官方 `subagents.prompt` 以 `delivery: "queue"` 排队，A 的运行 turn 结束前不认领 B；下一独立轮以 `user` 来源认领 B，`rpcId` 与请求相同，`messageId` 与回执及 B 持久绑定的 inbox UUID 一致；不使用 `steer` 并入 A，不把父回复认作 B 的投递证据
+
+#### Scenario: 冷恢复后的追问仍从用户队列认领
+- **GIVEN** 已绑定的 child 已释放，后续 Delivery A 使同一 child 冷恢复并进入运行轮次，A 业务结算时该轮仍在运行
+- **WHEN** Host 派发追问 Delivery B
+- **THEN** 冷唤醒的 A 与随后独立下一轮的 B 均以 `user` 来源认领，各自的 `rpcId` 与请求 `requestId` 一致、认领 UUID 与回执 `messageId` 及持久绑定一致；B 不在 A 的运行轮次认领，原 `sessionId` 与历史得以保留
 
 ### Requirement: 上下文按实际子会话绑定并允许按需问主会话
 
@@ -85,7 +92,7 @@ locus 主会话处理一次询问的回合 SHALL 以 `locus_reply_child` 给出�
 
 locus 主会话在自己会话中的可见回复 SHALL 只留一行状态（例如已转问谁、已答复哪个入口、是否写入入口记录），MUST NOT 复述已转给子会话或已发出的正文。转给工作主会话的问题 SHALL 注明默认要业务口径。
 
-父子或 agent 间的 `agent-message` SHALL 只作为子会话上下文通信，不参与 Delivery 路由选择：它 MUST NOT 建立、修改、替换或撤销 current Delivery 已由 Host 绑定的回复目标。current Delivery 存续时，原始飞书投递 turn 结束后的 `agent-message` SHALL 可唤醒同一 child 继续处理该 current；没有唯一 current 时，`agent-message` MUST NOT 自行产生飞书 finish/wait 能力。GUI/user steer、来源不明的参与者消息与第二个已投递 Delivery仍 SHALL fail closed。
+只有满足「子会话在首条消息到达时创建」启动、插入与认领证明的官方初始 relay 才可作为首投 Delivery 的执行来源。普通父子或 agent 间的 `agent-message` SHALL 只作为子会话上下文通信，不参与 Delivery 路由选择：它 MUST NOT 建立、修改、替换或撤销 current Delivery 已由 Host 绑定的回复目标。current Delivery 存续时，原始飞书投递 turn 结束后的 `agent-message` SHALL 可唤醒同一 child 继续处理该 current；普通 `agent-message` MUST NOT 建立新的 finish/wait/track 能力；无唯一 current 或无法证明该轮续进已绑定的 current 时，MUST NOT 授予这些能力。GUI/user steer、来源不明的参与者消息与第二个已投递 Delivery仍 SHALL fail closed。
 
 caller-bound `pet_context` SHALL 提供当前 locus、局部项目入口、所属工作区、`accessMode` 与 Host 确认的 current Delivery 状态，不允许模型指定其它目标。后续投递只带必要请求事实和查询引导，MUST NOT 每次重复全部说明。无法确定的事实（如执行根）SHALL 如实报告。系统 MUST NOT 自动汇总或把子会话结论回传工作主会话；官方结算通知送达 locus 主会话是明确例外，且收到通知不等于结论已被采纳为 agreed charter 或已被工作主会话知晓；对实际询问的定向答复不属于自动结算回报。所有者可主动查阅，项目资料 SHALL 按需读取，不自动共享兄弟子会话历史。
 
@@ -927,7 +934,7 @@ W 与 M 的关系 SHALL 记录在 `locus_mains`（`{workSessionId, locusMainSess
 
 #### Scenario: locus 主会话工具面锁死
 - **WHEN** 读取 locus 主会话的已发布工具面与会话设置
-- **THEN** 不含 `bash`、`write`、`edit` 与任何全局委派工具，含 `collab_*`；审批为 `never`，沙箱为 `read-only`
+- **THEN** 不含 `bash`、`write`、`edit`、`apply_patch` 与任何全局委派工具（运行体默认开启 `apply_patch` 时亦然），含 `collab_*`；审批为 `never`，沙箱为 `read-only`
 
 #### Scenario: 插件挂入自有作用域的委派工具在执行时被拒
 - **GIVEN** 官方 Agent Team 把 `spawn_teammate`、`team_task_*` 等工具注册进每个普通根会话的自有作用域（`tools.restrict` 无法隐藏自有作用域注册）
@@ -1025,17 +1032,23 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 
 ### Requirement: 子会话在首条消息到达时创建
 
-入口行 `state = not-created` 时，第一条可投递的 Delivery SHALL 以官方 `startContinuable`（provider `spawn`，`parent` 为 locus 主会话，`prompt` 为该 Delivery 的投递 prompt，`agentPreset` 为 `locus-child`，MUST NOT 传 `toolFilter`）创建子会话，并在 `agent/created` 中按入口行当前 `accessMode` 安装收紧层、设置沙箱并回读（首次创建同样按行上的值组装，MUST NOT 写死 `read-only`）；任一步失败 SHALL 令创建失败并回滚。发布 SHALL 在 `agent/created` 回调内完成，而不是等 `startContinuable` 返回（实测其在首轮认领之后才返回）：创建前入口行已持有预留的 `sessionId`（预留阶段与已创建阶段共用同一字段）；回调内依次认领预留、安装组合并回读、把入口行 `state` 置为 `active`（`sessionId` 不变，不发布任何组合标记）、发布 current、执行身份以及仅可消费一次的首条 prompt 预留关联，最后完成预留交接；这些步骤 MUST 早于首轮认领。官方首条 inbox UUID 仅在认领时或 API 返回时可知，Host SHALL 在首条业务认领时同步将 UUID 关联到该预留，并在首个 caller-bound 工具体执行前等待该 UUID 的持久绑定完成；MUST NOT 以消息正文猜测关联或再次投递首条消息。回调内发布之后若创建流程仍被拒绝，Host SHALL 回滚已写入的持久状态（不得留下可服务的 active/current），该 Delivery 按非名额失败结算、入口行 `state` 回到 `not-created`；MUST NOT 以撤销已提交的预留代替补偿。创建失败 SHALL 分两类：运行体名额不足且已证明没有调用官方创建，属于可重试失败，该 Delivery SHALL 保持待处理（不结算、不更换 `sessionId`、不补偿），名额释放或下一次派发时以同一 Delivery 与原预留 `sessionId` 重试创建，且不超过其 deadline；其它失败（预 prompt 的图像拒绝除外，见下；可能已消耗该 id：`agent/created` 回读不符、发布后 API 拒绝、组合核验、provider、首图降级等）SHALL 在安全释放后**原子地**预留新的 `sessionId` 并 `revision + 1`，失败的 Delivery 保留旧关联并以确定性原因结算、回执，未注入的 backlog 改指新预留，`state` 与 `accessMode` 保持不变（轮换只换首创身份：`sessionId` 与 `revision + 1`，与「整群重置原语 resetChat」的生命周期重置不同），下一条消息用新 `sessionId` 重试创建；无法证明释放成功时 SHALL 留下恢复债务并拒绝再次创建。后续 Delivery SHALL 经官方 Host prompt 队列能力（`queueHostPrompt` / Host access 的 `queuePrompt`，`delivery:queue`、`source:user`）投递为独立轮次；MUST NOT 用会产生 `steer` / `agent-message` 的 `sendMessage` 代替用户 Delivery。系统 MUST NOT 使用空闲创建或借出子会话 Session 的兼容能力。
+入口行 `state = not-created` 时，第一条可投递的 Delivery SHALL 以官方 `subagents.startActivation` 新建子会话（provider `spawn`，`parent` 为当前精确的 live locus 主会话对象，`childId` 为入口行已预留的 `sessionId`，`prompt` 为该 Delivery 的投递 prompt，`agentPreset` 为 `locus-child`，MUST NOT 传 `toolFilter`）。`startActivation` SHALL 仅用于新建，MUST NOT 用于重新创建已持久化的 child。发布 SHALL 在新实例的 `agent/created` 回调内完成，MUST 早于首轮认领：认领预留，按入口行当前 `accessMode` 安装收紧层、设置沙箱并回读（首次创建同样按行上的值组装，MUST NOT 写死 `read-only`），将入口置为 `active`（`sessionId` 不变，不发布任何组合标记），发布 current、执行身份及仅可消费一次的首条 prompt 预留关联，最后完成预留交接。任一步失败 SHALL 令创建失败并回滚。
 
-首条图片消息的文本降级 SHALL 保持现有语义：仅在官方返回结构化 `MODEL_DOES_NOT_SUPPORT_IMAGES`、原 prompt 含 typed image、且 Host 可证明首条用户 prompt 未被接受或认领时，允许先补偿尚未执行的 child，再以纯文本重试同一 Delivery 一次。该已证明的投递前图片拒绝不按普通创建失败结算，MUST NOT 以旧关联结算该 Delivery：原 Delivery 保持 current 与原身份，其 session 关联随新预留一并更新，deadline 与 FIFO 顺序不变，已持久化的失败 child 身份 MUST NOT 再使用；新的预留 child 身份与未注入 backlog 的关联 SHALL 原子更新（沿用创建失败的轮换：释放后预留新的 `sessionId`，`revision + 1`），且纯文本重试最多一次。无法证明未执行时 MUST NOT 重放。容量拒绝仍保留原预留身份。
+官方 `startActivation` 在同一 child 操作锁内新建子实例并排入首条消息。Host SHALL 核实本次预留、当前 live 注册表中的精确父与新建子对象，以及子会话 header 的 `origin = "subagent"` 和 `parentSession`。Host SHALL 核对本次本地 `subagent/start` 的 `local = true`，且 `id`、`provider`、`parentSessionId` 分别匹配预留的 child、`spawn`、直接父。在此启动边界内，首投插入证据 SHALL 是同一精确子对象上紧随此次启动且同锁内唯一的初始 `agent/inbox/inserted`，其消息须有 `source.kind = "agent-message"`、`source.form = "relay"`，且 `source.senderSessionId` 等于直接父的 `sessionId`。
+
+Host SHALL 以该插入的消息 UUID 匹配同一实例的首条业务 `agent/inbox/claimed`，同步关联当前 Delivery 的一次性预留，并在首个 caller-bound 工具体执行前等待该 UUID 的持久绑定完成。创建确认还 SHALL 核对 activation 回执的 `childId` 与预留一致、`messageId` 与同一插入和认领 UUID 一致。缺失或冲突的证据不得用来认领、确认或重投首条消息。MUST NOT 按消息正文、仅凭 relay 形状或父 ID 推定首投，MUST NOT 将普通 `agent-message` 转成业务投递。
+
+回调内发布之后若创建流程仍被拒绝或 activation 回执与首投证据不符，Host SHALL 回滚已写入的持久状态（不得留下可服务的 active/current），该 Delivery 按非名额失败结算、入口行 `state` 回到 `not-created`；MUST NOT 以撤销已提交的预留代替补偿。创建失败 SHALL 分两类：运行体名额不足且已证明没有调用官方创建，属于可重试失败，该 Delivery SHALL 保持待处理（不结算、不更换 `sessionId`、不补偿），名额释放或下一次派发时以同一 Delivery 与原预留 `sessionId` 重试创建，且不超过其 deadline；其它失败（预 prompt 的图像拒绝除外，见下；可能已消耗该 id：`agent/created` 回读不符、发布后 API 拒绝、组合核验、provider、首图降级等）SHALL 在安全释放后**原子地**预留新的 `sessionId` 并 `revision + 1`，失败的 Delivery 保留旧关联并以确定性原因结算、回执，未注入的 backlog 改指新预留，`state` 与 `accessMode` 保持不变（轮换只换首创身份：`sessionId` 与 `revision + 1`，与「整群重置原语 resetChat」的生命周期重置不同），下一条消息用新 `sessionId` 重试创建；无法证明释放成功时 SHALL 留下恢复债务并拒绝再次创建。后续 Delivery SHALL 按「全部飞书工作统一为子会话常规交互」经官方 `subagents.prompt` 队列投递。系统 MUST NOT 使用空闲创建或借出子会话 Session 的兼容能力。
+
+首条图片消息的文本降级 SHALL 保持现有语义：仅在官方返回结构化 `MODEL_DOES_NOT_SUPPORT_IMAGES`、原 prompt 含 typed image、且 Host 可证明首投 prompt 未被接受或认领时，允许先补偿尚未执行的 child，再以纯文本重试同一 Delivery 一次。该已证明的投递前图片拒绝不按普通创建失败结算，MUST NOT 以旧关联结算该 Delivery：原 Delivery 保持 current 与原身份，其 session 关联随新预留一并更新，deadline 与 FIFO 顺序不变，已持久化的失败 child 身份 MUST NOT 再使用；新的预留 child 身份与未注入 backlog 的关联 SHALL 原子更新（沿用创建失败的轮换：释放后预留新的 `sessionId`，`revision + 1`），且纯文本重试最多一次。无法证明未执行时 MUST NOT 重放。容量拒绝仍保留原预留身份。
 
 #### Scenario: 首条图片不支持时安全降为文本
-- **GIVEN** 首次惰性创建已持久化 child，但官方在接受用户 prompt 前返回结构化图片不支持，Host 无用户 claim 或 inbox 绑定
+- **GIVEN** 首次惰性创建已持久化 child，但官方在接受首投 prompt 前返回结构化图片不支持，Host 无该首投的 claim 或 inbox 绑定
 - **WHEN** Host 进行一次文本降级
 - **THEN** 同一原 Delivery 在同一入口行以新预留的 `sessionId`（`revision` 加 1）携带文本 prompt 恰执行一次，最多一次文本重试，保留原 deadline 与 backlog 顺序；该 Delivery 的 session 关联随新预留更新，未以旧关联结算（失败结算 0 次）；有已接受或已认领证据时不降级重放
 
 #### Scenario: 首图降级交接使用新快照
-- **GIVEN** 图片拒绝发生于回调内已发布 current、执行身份与旧 first-child WAL 之后，但用户 prompt 确未被接受或认领
+- **GIVEN** 图片拒绝发生于回调内已发布 current、执行身份与旧 first-child WAL 之后，但首投 prompt 确未被接受或认领
 - **WHEN** 旧 child 补偿成功且原子轮换提交后进行文本尝试
 - **THEN** 保留原 Delivery/deadline/FIFO，退出旧 first-prompt 桥和旧 WAL；重新获取 current/locus/child 快照并用新执行身份提交，旧闭包不得绕过 exact-current
 
@@ -1053,15 +1066,15 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 
 #### Scenario: 首条消息即首个 prompt
 - **WHEN** `not-created` 入口收到第一条 at
-- **THEN** 恰调用一次 `startContinuable`，其 `prompt` 为该 Delivery 的投递 prompt；入口行 `state` 转为 `active`，`sessionId` 即创建前预留的值
+- **THEN** 恰调用一次 `startActivation`，其 `prompt` 为该 Delivery 的投递 prompt；匹配的本地 `subagent/start` 后同一精确实例只入队一条官方初始 relay，插入、认领与 activation 回执的 UUID 相同；入口行 `state` 转为 `active`，`sessionId` 即创建前预留的值
 
 #### Scenario: API 返回前首轮已能解析身份
-- **GIVEN** 替身在 `startContinuable` 返回之前依次触发 `agent/created`、首条 prompt 认领与首个 caller-bound 工具调用
+- **GIVEN** 替身在 `startActivation` 返回之前依次触发 `agent/created`、匹配的 `subagent/start`、同锁内初始 relay 插入及同 UUID 的首条 prompt 认领，并发起首个 caller-bound 工具调用
 - **WHEN** 首个工具为 `pet_context`
 - **THEN** 工具解析到原 Delivery 与本入口；该 Delivery 只投递一次，Host 未再次调用 prompt 队列或 `sendMessage`
 
 #### Scenario: 首工具等待持久绑定
-- **GIVEN** 首条用户 claim 已同步绑定原 Delivery 的 inbox UUID，但对应持久写入仍处于 pending
+- **GIVEN** 首投的 claim 已核对同实例的官方初始 relay UUID，并同步关联原 Delivery 的 inbox UUID，但对应持久写入仍处于 pending
 - **WHEN** 真实 Host 的 `tools/pre-execute` 收到该子会话 caller-bound 工具调用
 - **THEN** 工具体在持久写入成功前不执行；成功后仅执行一次且解析到原 Delivery，不二次投递
 
@@ -1075,7 +1088,7 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 
 #### Scenario: 创建失败不推进代际
 - **GIVEN** `not-created` 入口的预留 `sessionId` 为 C0，backlog 中另有一条 `accepted` 且无 execution、inbox、turn 证据的 Delivery D2
-- **WHEN** `startContinuable` 因 `agent/created` 回读不符而失败（非名额失败）
+- **WHEN** `startActivation` 因 `agent/created` 回读不符而失败（非名额失败）
 - **THEN** 失败的 Delivery 仍关联 C0 并以确定性原因结算、回执；释放 C0 成功后，入口行原子地预留新的 `sessionId` C1（C1 ≠ C0）、`revision` 加 1、`state` 与 `accessMode` 不变、`locusId` 不变；D2 改指 C1；下一条 at 用 C1 创建；C0 此后不再被复用
 
 #### Scenario: 名额不足时保留原请求
@@ -1084,7 +1097,7 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 
 #### Scenario: provider 不能证明独立上下文
 - **WHEN** `spawn` provider 不可用或声明继承父上下文
-- **THEN** 不调用 `startContinuable`，Delivery 以能力不可用结算
+- **THEN** 不调用 `startActivation`，Delivery 以能力不可用结算
 
 #### Scenario: 首次创建按行上的 accessMode 组装
 - **GIVEN** `not-created` 入口在创建前被 allowlist 把 `accessMode` 改为 `danger-full-access`
@@ -1094,7 +1107,17 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 #### Scenario: 无法证明释放成功时留下恢复债务
 - **GIVEN** 非名额创建失败后，对失败 child 的释放无法证明成功
 - **WHEN** 同一入口收到下一条 at
-- **THEN** 持久层留下恢复债务，入口行不预留新的 `sessionId`，拒绝再次创建；Host 不调用 `startContinuable`
+- **THEN** 持久层留下恢复债务，入口行不预留新的 `sessionId`，拒绝再次创建；Host 不调用 `startActivation`
+
+#### Scenario: 不匹配的启动、插入或认领不能消费首投预留
+- **GIVEN** Host 已为首投发布一次性关联
+- **WHEN** 候选消息缺少匹配的本次 `subagent/start` 或同锁内唯一初始插入证明，消息来源与直接父不符，或 claim 的实例或 UUID 与该插入不符
+- **THEN** 不绑定该消息 UUID，不通过其认领消费首投预留或授予飞书能力；相同正文、普通父子 relay 或后来在同一会话 ID 上的冷恢复均不能补足证据
+
+#### Scenario: activation 回执与首投证据不符
+- **GIVEN** 回调已发布 current 且记录了本次启动的初始 relay UUID
+- **WHEN** activation 回执的 `childId` 或 `messageId` 缺失或与预留及首投证据不一致
+- **THEN** 创建未获确认，按发布后失败规则补偿，不以回执中的其它标识改绑 Delivery，也不重投首条 prompt
 
 ### Requirement: 换绑与归档按层处理
 
@@ -1138,7 +1161,7 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 #### Scenario: 组合失败的分类处理
 - **GIVEN** 入口 A 为 `active`，向其投递时注入下表中的一种故障（`accessMode` 为 `danger-full-access` 的行同时写开关关闭，属于访问策略失败）
 - **WHEN** 冷恢复发布子会话
-- **THEN** 结果如下表；B 类的每一行，A 的 `state`、`sessionId`、`accessMode`、`revision` 均不变，`startContinuable` 调用 0 次
+- **THEN** 结果如下表；B 类的每一行，A 的 `state`、`sessionId`、`accessMode`、`revision` 均不变，`startActivation` 调用 0 次
 
 | 注入的故障 | 类别 | 结果 |
 |---|---|---|
@@ -1162,7 +1185,7 @@ auto、Q&A、显式绑定与文档评论 SHALL 走同一建立路径 `provisionC
 #### Scenario: 无新 at 时结算推进 backlog，先核验 M 并迁移再派发
 - **GIVEN** 群 G1 的话题行有 current A 与 `accepted` 的 backlog B（无 execution、inbox、turn 证据），其它群都没有 current；W 未归档；M 按下表不可用而配对仍为 `active`；期间没有任何新的授权 at
 - **WHEN** A 终结，backlog 派发器推进
-- **THEN** 调用顺序为：核验 M → `beginProvisioning(kind: 'migrate')` 1 次并新建 M1 → 整 W 事务提交 → 重读 B 的新 `sessionId` → claim B；B 在迁移提交之前从未成为 current；B 经新预留 `sessionId` 恰有一次 `startContinuable` 投递，不使用旧 `sessionId`
+- **THEN** 调用顺序为：核验 M → `beginProvisioning(kind: 'migrate')` 1 次并新建 M1 → 整 W 事务提交 → 重读 B 的新 `sessionId` → claim B；B 在迁移提交之前从未成为 current；B 经新预留 `sessionId` 恰有一次 `startActivation` 投递，不使用旧 `sessionId`
 
 | 注入的 M 故障 | 结果 |
 |---|---|
@@ -1467,7 +1490,7 @@ locus 主会话 SHALL 另获得 caller-bound 只读工具 `locus_work_history({q
 变更 SHALL 按下列步骤执行，MUST NOT 写任何持久的操作记录：
 1. `acquireAccessChange(locusId)`：作为仓储写队列里的一个短操作，在队列内复查没有任何未终态的 Delivery、且入口不在 `accessChanging` 集合中，然后把 `locusId` 加入集合并返回当时的 `{locusId, revision}`；任一条件不满足则确定性拒绝并说明入口忙。`acceptDelivery`、停止、改绑、迁移与原地重建的提交 SHALL 在各自的队列回调内检查该集合，命中即拒绝（原因：入口正在变更访问模式）。`agent/created` 的发布边界（见「已退役的 locus 子会话不能再运行」第 0 条）同样 SHALL 检查该集合，命中即拒绝本次发布；因此父 M 经 `locus_reply_child` 触发的冷恢复，在 drain→CAS 窗口内不能按旧值发布。MUST NOT 在整个外部操作期间占用写队列。
 2. 证明入口 live 空闲：无未终态投递 + turn 边界空闲（沿用现有检查，含 GUI 与 inquiry 的 turn）+ 该子会话 inbox 无待处理输入；任一不满足则以 `LOCUS_BUSY` 拒绝。
-3. 子会话常驻时，经 `drainChildren(exactLiveParent, [exactSessionId])` 真正释放它：只释放目标，兄弟不受影响；MUST NOT 以 `adapter.dispose` 代替。目标不在 resident 中时 `drainChildren` 是成功的 no-op，因此 CAS 之前 SHALL 再确认目标 live agent 确实已退出，否则以 `LOCUS_BUSY` 拒绝。释放失败（含 parent 已过期被拒、promise reject）以 `LOCUS_BUSY` 拒绝。
+3. 子会话常驻时，Pet SHALL 在释放前核实当前父对象与目标实例的精确身份和归属，仅释放该实例，兄弟不受影响；MUST NOT 以 `adapter.dispose` 或停止整棵后代树的接口（如 `drainDescendants`）代替。不得以旧实例的释放结果证明同 ID 的新实例已退出。无法证明当前实例归属或无法单独释放时 SHALL 以 `LOCUS_BUSY` 拒绝。CAS 之前 SHALL 再确认目标 live agent 确实已退出，否则以 `LOCUS_BUSY` 拒绝。释放失败（含 parent 已过期被拒、promise reject）以 `LOCUS_BUSY` 拒绝。
 4. 以第 1 步返回的 `{expectedLocusId, expectedRevision}` CAS 写行：`accessMode`、`grantedBy`、`revision + 1`，并清空 `verifiedAt`。
 5. 在 `finally` 中把 `locusId` 移出集合。
 
@@ -1493,12 +1516,12 @@ locus 主会话 SHALL 另获得 caller-bound 只读工具 `locus_work_history({q
 #### Scenario: 常驻空闲时变更访问模式
 - **GIVEN** 子会话常驻，入口没有未终态的 Delivery，live 空闲
 - **WHEN** allowlist 发送 `/access full`
-- **THEN** `drainChildren(exactLiveParent, [该入口的 sessionId])` 调用 1 次、`adapter.dispose` 调用 0 次，目标 live agent 已确认退出；行 CAS 为 `accessMode = danger-full-access`、写入 `grantedBy`、`revision` 加 1、`verifiedAt` 清空；`accessChanging` 不含该 `locusId`；回执为“已更新，下次唤醒时应用并核验；核验失败将拒绝服务”；没有写入任何持久操作记录，也没有回读调用
+- **THEN** 目标 activation 释放调用 1 次、`adapter.dispose` 调用 0 次，目标 live agent 已确认退出；行 CAS 为 `accessMode = danger-full-access`、写入 `grantedBy`、`revision` 加 1、`verifiedAt` 清空；`accessChanging` 不含该 `locusId`；回执为“已更新，下次唤醒时应用并核验；核验失败将拒绝服务”；没有写入任何持久操作记录，也没有回读调用
 
 #### Scenario: 非驻留时只写行
 - **GIVEN** 子会话已被释放，`accessMode = read-only`
 - **WHEN** allowlist 发送 `/access full`
-- **THEN** `drainChildren` 调用 0 次；行 CAS 为新值，回执同上；随后一条 Delivery 唤醒子会话且回读一致时，以 `danger-full-access` 服务并写入 `verifiedAt`
+- **THEN** activation 释放调用 0 次；行 CAS 为新值，回执同上；随后一条 Delivery 唤醒子会话且回读一致时，以 `danger-full-access` 服务并写入 `verifiedAt`
 
 #### Scenario: 释放失败时行不变
 - **GIVEN** 子会话常驻且空闲
@@ -1506,44 +1529,49 @@ locus 主会话 SHALL 另获得 caller-bound 只读工具 `locus_work_history({q
 - **THEN** 以 `LOCUS_BUSY` 拒绝并给出确定性原因；入口行 `accessMode`、`revision` 不变；`accessChanging` 不含该 `locusId`；回执不声称子会话仍在运行（runtime 可能已释放或部分关闭）
 
 #### Scenario: 释放后 CAS 失败时下次按旧行冷恢复
-- **GIVEN** 子会话已被 `drainChildren` 释放，随后行的 CAS 因 `revision` 已被推进而失败
+- **GIVEN** 目标 activation 已释放，随后行的 CAS 因 `revision` 已被推进而失败
 - **WHEN** 变更结束，下一条 Delivery 到达
 - **THEN** 入口行保持旧值；`accessChanging` 不含该 `locusId`；子会话按旧行的 `accessMode` 冷恢复并核验
 
 #### Scenario: 只释放目标子会话
 - **GIVEN** 同一 locus 主会话下兄弟子会话 A、B 均常驻，A 的入口空闲
 - **WHEN** 对 A 变更访问模式
-- **THEN** `drainChildren` 以 `(exactLiveParent, [A 的 sessionId])` 调用 1 次；B 仍常驻，B 的入口行、`sessionId` 与投递均未受影响
+- **THEN** A 的 activation 释放调用 1 次；B 仍常驻，B 的入口行、`sessionId` 与投递均未受影响
 
 #### Scenario: 目标不在 resident 时须确认已退出
-- **GIVEN** 目标不在 resident 中，`drainChildren` 成功 no-op
+- **GIVEN** 目标不在 resident 中，Pet 未持有当前 activation
 - **WHEN** 对该入口变更访问模式
 - **THEN** 目标 live agent 确认不存在时继续 CAS；目标 live agent 仍存在时以 `LOCUS_BUSY` 拒绝，入口行与 `revision` 不变
 
+#### Scenario: 同 ID 子会话已重新恢复
+- **GIVEN** Pet 只持有旧 activation，目标 ID 已绑定新的 live 对象
+- **WHEN** 对该入口变更访问模式
+- **THEN** 以 `LOCUS_BUSY` 拒绝，行和兄弟会话不变，不以旧句柄的释放结果证明新对象已退出
+
 #### Scenario: parent 已过期时拒绝
 - **GIVEN** 传入的 parent 已不是目标的 exact live parent
-- **WHEN** 对该入口变更访问模式，`drainChildren` 因 parent 不匹配被拒绝
-- **THEN** 以 `LOCUS_BUSY` 拒绝；入口行不变；`accessChanging` 不含该 `locusId`；兄弟子会话不受影响
+- **WHEN** Pet 在变更访问模式前发现父对象已过期
+- **THEN** 以 `LOCUS_BUSY` 拒绝，释放调用 0 次；入口行不变；`accessChanging` 不含该 `locusId`；兄弟子会话不受影响
 
 #### Scenario: drain 抛错但子会话已不存在
-- **GIVEN** `drainChildren` 的 promise reject，但目标 live agent 实际已消失
+- **GIVEN** 目标 activation 的 dispose() 被拒绝，但目标 live agent 实际已消失
 - **WHEN** 对该入口变更访问模式
 - **THEN** 以 `LOCUS_BUSY` 拒绝；入口行 `accessMode` 与 `revision` 均不推进；回执与诊断不声称子会话仍在运行；不置 `invalid`、不回滚；下一条 Delivery 按旧行冷恢复
 
 #### Scenario: drain 与 CAS 之间父会话回复不能冷恢复发布
-- **GIVEN** `drainChildren` 已完成，行的 CAS 持久提交被暂停，`accessChanging` 含该 `locusId`
+- **GIVEN** 目标 activation 已释放，行的 CAS 持久提交被暂停，`accessChanging` 含该 `locusId`
 - **WHEN** 父 M 经 `locus_reply_child` 向该入口的 `active` 子会话回复，触发冷恢复
 - **THEN** `agent/created` 发布因集合命中被拒绝，不按旧模式发布；CAS 完成并移出集合后再次唤醒，按新 `accessMode` 组装并核验恰一次；兄弟子会话不被释放或阻断
 
 #### Scenario: inbox 有待处理输入时拒绝变更
 - **GIVEN** 入口没有未终态的 Delivery，也没有运行中的 turn，但子会话 inbox 有待处理输入
 - **WHEN** allowlist 请求变更 `accessMode`
-- **THEN** 以 `LOCUS_BUSY` 拒绝，`drainChildren` 调用 0 次，行不变，`accessChanging` 不含该 `locusId`
+- **THEN** 以 `LOCUS_BUSY` 拒绝，activation 释放调用 0 次，行不变，`accessChanging` 不含该 `locusId`
 
 #### Scenario: live 不空闲时拒绝变更
 - **GIVEN** 入口没有未终态的 Delivery，但子会话正在运行一个 GUI turn
 - **WHEN** allowlist 请求变更 `accessMode`
-- **THEN** turn 边界检查以 `LOCUS_BUSY` 拒绝，`drainChildren` 调用 0 次，行不变，`accessChanging` 不含该 `locusId`
+- **THEN** turn 边界检查以 `LOCUS_BUSY` 拒绝，activation 释放调用 0 次，行不变，`accessChanging` 不含该 `locusId`
 
 #### Scenario: acquire 与到达的 at 在写队列内竞争（acquire 先）
 - **GIVEN** 入口空闲
@@ -1596,7 +1624,7 @@ locus 主会话 SHALL 另获得 caller-bound 只读工具 `locus_work_history({q
 #### Scenario: stopped 与 invalid 的行不受理访问模式变更
 - **GIVEN** 入口行 `state = stopped`（或 `state = invalid`），`accessMode = read-only`，`revision = r`
 - **WHEN** allowlist 发送 `/access full`，或管理面提交 `access` 动作
-- **THEN** 以 `INVALID_REQUEST` 拒绝；入口行的 `state`、`accessMode`、`revision` 不变（仍为 `r`）；`acquireAccessChange` 与 `drainChildren` 调用均为 0 次，`accessChanging` 不含该 `locusId`
+- **THEN** 以 `INVALID_REQUEST` 拒绝；入口行的 `state`、`accessMode`、`revision` 不变（仍为 `r`）；`acquireAccessChange` 与 activation 释放调用均为 0 次，`accessChanging` 不含该 `locusId`
 
 ### Requirement: 完全访问由 allowlist 显式授予且如实说明
 

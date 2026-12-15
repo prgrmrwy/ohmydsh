@@ -197,7 +197,7 @@ Host eval 桥 SHALL 持久记录 raw session/job/run 身份到私有运行账本
 
 实际裁判工具面 SHALL 仅包含 structured_output（以及经核验只传输此结果、不增加能力的必要外壳），没有文件/命令/外部网络/委派能力。全局 allow:[] 不覆盖 own 工具，故 SHALL 在最终装配完成、首个模型请求前核验有效工具面与请求上下文；不符时拒绝发送。MUST NOT 在 await start 返回后才核验（start 可能已发出模型请求）。门禁不可实现时该裁判能力为未通过，不能以全 unknown 代替成功。
 
-最终门禁 SHALL 在 Host/root LlmRuntime 的 `llm/stream` 入口，对即将交给 next 的冻结 loop request 执行；按 options.sessionId 绑定创建窗口登记的精确 child 对象，核验 agents.get(id) 等于该对象且 agents.isOwnedBy(id, registeredParent)。仅持久 lineage、cwd、重新 assemble 快照或事后 header 不构成证明。门禁 SHALL 只影响绑定的裁判，其他日常会话不受影响；首版可信下游中间件不得改写或旁发。
+最终门禁 SHALL 在 Host/root LlmRuntime 的 `llm/stream` 入口，对即将交给 next 的冻结 loop request 执行；按 options.sessionId 绑定创建窗口登记的精确 child 对象，核验 agents.get(id) 等于该对象、登记的裁判父对象仍是当前 live 根、subagents.rootOf(child) 与该父对象严格相等，且该会话持久 header 的 parentSession 等于登记的父会话 ID、其 subagent descriptor 存在且来源为官方 subagent 委派（/side 等其它来源派生的会话即使 parentSession 相同也不接受）。精确 live 对象身份是必要条件；仅持久 lineage、cwd、重新 assemble 快照或事后 header 单独不构成证明。DSH 0.3 的 rootOf 只证明树根，不能单独证明直接父子关系。证据缺失、冲突或查询抛错时 SHALL 拒绝裁判请求。门禁 SHALL 只影响绑定的裁判，其他日常会话不受影响；首版可信下游中间件不得改写或旁发。
 
 #### Scenario: 裁判成功提交结构化结果
 - **GIVEN** 最小父 preset 完成装配，工具面只有 structured_output
@@ -220,7 +220,12 @@ Host eval 桥 SHALL 持久记录 raw session/job/run 身份到私有运行账本
 - **THEN** 门禁拒绝，mock adapter 调用数为 0
 
 #### Scenario: 持久 lineage 相同但 live owner 错误
-- **GIVEN** 请求 sessionId 的 durable parentSession 匹配，但精确对象或 isOwnedBy 校验不符
+- **GIVEN** 注册裁判的 parentSession 匹配，但登记父对象已被替换，或 rootOf(child) 抛错或返回其他根
+- **WHEN** 请求进入裁判门禁
+- **THEN** 拒绝发送，adapter 调用数为 0
+
+#### Scenario: 持久 lineage 相同但精确对象不符
+- **GIVEN** 请求 sessionId 的 durable parentSession 匹配，但 agents.get(id) 不是创建窗口登记的精确 child 对象
 - **WHEN** 请求进入裁判门禁
 - **THEN** 在 adapter 调用前拒绝，不冒认裁判
 
@@ -228,6 +233,16 @@ Host eval 桥 SHALL 持久记录 raw session/job/run 身份到私有运行账本
 - **GIVEN** 一个未登记为裁判的普通日常会话
 - **WHEN** 发送其正常模型请求
 - **THEN** 请求按原链路到达 mock adapter，不要求 structured_output
+
+#### Scenario: 同一树根但直接父会话不符
+- **GIVEN** 登记对象和官方委派来源均匹配，树根为登记父对象，但直接父 ID 指向该根的另一个子会话
+- **WHEN** 首次请求进入裁判门禁
+- **THEN** 拒绝发送，adapter 调用数为 0
+
+#### Scenario: side 派生会话冒充裁判
+- **GIVEN** 创建窗口内被误登记为裁判的 /side 派生会话，其 header parentSession 等于 registeredParent，但没有官方 subagent descriptor
+- **WHEN** 该会话的请求进入裁判门禁
+- **THEN** 在 adapter 调用前拒绝，不冒认裁判
 
 ### Requirement: Eval 桥绑定冻结轮次与生命周期
 

@@ -5,7 +5,7 @@
 ## Requirements
 ### Requirement: 调用身份来自实际执行会话
 
-协作工具 SHALL 从宿主工具执行上下文推导调用会话，并按"工具调用者可解析为托管成员"得到唯一的调用者地址：普通一级会话的地址是 channel `dsh-session` 加完整 session ID；托管调用者的地址是接入方 channel 加接入方给出的地址。agent principal 由该地址构造。参数 MUST NOT 接受 actor、principal、providerId 或调用者 sessionId。调用会话 MUST 是当前 Host 中真实执行的普通一级会话，或按"工具调用者可解析为托管成员"被恰好一个接入方解析的会话：已归档或位于 `denySessionIds` 中的会话，以及未被接入方解析的已知 subagent origin、非零 delegationDepth、官方所有权拒绝的会话，MUST 以 `COLLAB_CALLER_UNAVAILABLE` 拒绝且不读写协作数据。准入模式 `admission` 取值 SHALL 仅为 `invite`（默认）或 `allowlist`：`invite` 下通过上述校验即可调用，空间读写由内核成员授权决定；`allowlist` 额外要求普通会话调用者在 `allowedSessionIds` 中，名单不约束托管调用者。两个 ID 列表只能由宿主配置提供，agent 工具不能修改；修改后须经 `dsh build` 与 `dsh restart` 才生效。插件启动时 MUST 拒绝以下配置并不注册服务：`admission` 不是上述两个值之一；任一列表含空串、首尾空白或重复项；同一 ID 同时出现在两个列表。工具不会授予额外文件权限，也不会改变 preset、cwd 或会话派生关系。
+协作工具 SHALL 从宿主工具执行上下文推导调用会话，并按"工具调用者可解析为托管成员"得到唯一的调用者地址：普通一级会话的地址是 channel `dsh-session` 加完整 session ID；托管调用者的地址是接入方 channel 加接入方给出的地址。agent principal 由该地址构造。参数 MUST NOT 接受 actor、principal、providerId 或调用者 sessionId。调用会话 MUST 是当前 Host 中真实执行且通过对应准入校验的普通一级会话或托管子会话。已归档、位于 `denySessionIds` 中、来源为 `side` 或未通过相应身份校验的会话 MUST 以 `COLLAB_CALLER_UNAVAILABLE` 拒绝且不读写协作数据。准入模式 `admission` 取值 SHALL 仅为 `invite`（默认）或 `allowlist`：`invite` 下通过上述校验即可调用，空间读写由内核成员授权决定；`allowlist` 额外要求普通会话调用者在 `allowedSessionIds` 中，名单不约束托管调用者。两个 ID 列表只能由宿主配置提供，agent 工具不能修改；修改后须经 `dsh build` 与 `dsh restart` 才生效。插件启动时 MUST 拒绝以下配置并不注册服务：`admission` 不是上述两个值之一；任一列表含空串、首尾空白或重复项；同一 ID 同时出现在两个列表。工具不会授予额外文件权限，也不会改变 preset、cwd 或会话派生关系。
 
 #### Scenario: 跨 workspace 调用仍归属实际会话
 - **GIVEN** workspace A/B 的已有普通会话 A/B
@@ -31,7 +31,7 @@
 - **THEN** 返回 `COLLAB_CALLER_UNAVAILABLE`，日志字节不变
 
 #### Scenario: 名单模式下托管调用者不需要列入名单
-- **GIVEN** `admission: allowlist`；子会话 L 不在 `allowedSessionIds` 中，但被 `pet-locus` 接入方解析为托管成员 `locus-a` 的地址
+- **GIVEN** `admission: allowlist`；子会话 L 不在 `allowedSessionIds` 中，但满足托管调用者准入条件，且被 `pet-locus` 接入方解析为托管成员 `locus-a` 的地址
 - **WHEN** L 调用 `collab_read` 读取 `locus-a` 所在空间
 - **THEN** 读取成功
 
@@ -44,9 +44,13 @@
 - **WHEN** 配置为 `admission: open`，或同一 ID 同时在 `allowedSessionIds` 与 `denySessionIds`
 - **THEN** 每种情况插件都拒绝启动并报告 `COLLAB_BAD_CONFIG`，不注册任何协作工具，不创建 dataDir
 
+#### Scenario: 普通分叉仍可协作
+- **WHEN** 一个符合现有普通准入条件的独立分叉含有父会话引用
+- **THEN** 以分叉自身的会话 ID 调用，不继承父会话的成员身份
+
 ### Requirement: 发现与绑定只使用精确普通会话身份
 
-邀请 SHALL 使用完整 session ID，MUST NOT 按前缀、标题或路径猜测目标。provider SHALL 只认领满足"当前准入条件"的 agent 地址：宿主能验证存在、属于普通一级会话、未归档、不在 `denySessionIds`，且在 `allowlist` 模式下位于 `allowedSessionIds`。human、不可核验目标及官方所有权限制的派生会话 MUST 不被认领。被 Leader 邀请并认领成功即该会话进入该空间的授权，授权记录是台账中的 `member/invited` 提交，不需要宿主配置变更或重启；`memberTrust: true` 时插件随即按"成员信任下邀请即加入"代为加入，`memberTrust: false` 时由被邀请者自己 join。插件 MUST NOT 机械限制邀请数量，邀请规模由发起邀请的人控制。冷目标核验 SHALL 只读取会话 header 元数据：可以使用宿主的会话元数据列表并按完整 ID 精确筛选，但 MUST NOT 读取日志正文、恢复 agent 或把列表中其它会话的 ID、cwd 返回给任何工具调用；核验失败（列表不可用、无匹配、header 不可读）时 MUST 不认领。插件 MUST NOT 提供列出 Host 全部会话的工具输出。
+邀请 SHALL 使用完整 session ID，MUST NOT 按前缀、标题或路径猜测目标。provider SHALL 只认领满足"当前准入条件"的 agent 地址：宿主能验证存在、属于普通一级会话、未归档、不在 `denySessionIds`，且在 `allowlist` 模式下位于 `allowedSessionIds`。human、不可核验目标、来源为 `side` 或 `subagent` 的会话，以及 `delegationDepth` 非零的会话 MUST 不被认领。普通分叉含有 `parentSession` 引用时，仍按自身身份应用普通准入条件。实时对象可用且 Host 提供 subagent 树根查询时，MUST 确认普通会话的树根是该对象本身，查询失败时 MUST 不认领。被 Leader 邀请并认领成功即该会话进入该空间的授权，授权记录是台账中的 `member/invited` 提交，不需要宿主配置变更或重启；`memberTrust: true` 时插件随即按"成员信任下邀请即加入"代为加入，`memberTrust: false` 时由被邀请者自己 join。插件 MUST NOT 机械限制邀请数量，邀请规模由发起邀请的人控制。冷目标核验 SHALL 只读取会话 header 元数据：可以使用宿主的会话元数据列表并按完整 ID 精确筛选，但 MUST NOT 读取日志正文、恢复 agent 或把列表中其它会话的 ID、cwd 返回给任何工具调用；核验失败（列表不可用、无匹配、header 不可读）时 MUST 不认领。插件 MUST NOT 提供列出 Host 全部会话的工具输出。
 
 #### Scenario: 邀请即授权且无需重启
 - **GIVEN** `admission: invite`，B 是未出现在任何配置中的普通冷会话
@@ -86,6 +90,11 @@
 - **GIVEN** 会话元数据列表抛错
 - **WHEN** Leader 邀请冷会话 B
 - **THEN** 返回地址未认领，成员与投递意图不新增
+
+#### Scenario: 冷邀请不认领侧会话
+- **GIVEN** 侧会话 B 已持久化、当前未加载，位于允许名单内且 `delegationDepth` 为零
+- **WHEN** Leader 以 B 的完整 ID 邀请 B
+- **THEN** 返回 `COLLAB_ADDRESS_UNCLAIMED`，不加载 B，不新增成员或投递意图
 
 ### Requirement: 具名工具忠实适配内核
 
@@ -709,31 +718,29 @@ next[]: kind spaceId tool
 
 ### Requirement: 工具调用者可解析为托管成员
 
-接入方 adapter SHALL 提供同步方法 `resolveCaller(agent)`。它只在该 agent 是接入方当前绑定的成员会话时返回地址，否则返回 `undefined`；抛错视为 `undefined`。返回值 SHALL 为字符串地址，或 `{address, stamp?}`：`stamp` 是接入方从执行会话派生的戳（见"托管调用者的戳与读取过滤"），多个 agent 可以解析到同一地址而戳不同。
+接入方 adapter SHALL 提供同步方法 `resolveCaller(agent)`。该方法 MUST 基于接入方已经异步核验的绑定内存投影，只在该 agent 是接入方当前绑定的成员会话时返回声明。无绑定或抛错时视为 `undefined`。用于授权的声明 SHALL 为 `{address, parentSessionId, stamp?}`，其中 `address` 与 `parentSessionId` 为非空字符串，`parentSessionId` MUST 来自已核验的绑定并表示该成员会话的直接父会话 ID。`stamp` 是接入方从执行会话派生的戳（见“托管调用者的戳、可见投影、写目标授权与 cmdId 命名空间”），多个 agent 可以解析到同一地址而戳不同。有效的旧字符串地址以及缺少有效 `parentSessionId` 的对象声明 SHALL 仅用于检测冲突，MUST NOT 授权托管调用者。地址或戳无效的声明视为 `undefined`。
 
-协作工具解析调用者时，SHALL 先满足既有的执行会话条件：执行 agent 存在、是 Host 当前对象、`agent.id === agent.session.id`、未归档、不在 `denySessionIds` 中。随后：
+协作工具及以实际执行会话为调用者的句柄调用 SHALL 先核验执行 agent 存在、是 Host 当前登记的同一个对象、`agent.id === agent.session.id`、未归档、不在 `denySessionIds` 中，且会话来源不是 `side`。通过后才询问当前全部接入方并按以下条件分流。
 
-1. 若会话是普通一级会话，且满足 `admission` 的现有条件，调用者为 `{channel:'dsh-session', address:<session ID>}`。
-2. 否则询问当前全部接入方。恰有一个返回地址时，调用者为 `{channel:<该 channel>, address:<地址>}`。`allowlist` 模式不约束托管调用者：它们的准入由 Leader 授权与接入方绑定共同决定。
-3. 以下情况 MUST 以 `COLLAB_CALLER_UNAVAILABLE` 拒绝：普通会话同时被任一接入方认领；多个接入方认领同一会话；没有任何一方认领。
+1. 会话满足“发现与绑定只使用精确普通会话身份”的普通会话准入条件且没有任何接入方声明时，调用者为 `{channel:'dsh-session', address:<session ID>}`。
+2. 托管调用者 MUST 有 Host 官方委派来源（`origin = 'subagent'`），且恰有一个接入方声明。会话 header 的直接父 `parentSession` MUST 与该声明的 `parentSessionId` 相等。Host MUST 当前登记该父会话的 live agent，其 agent ID 与 session ID 均等于直接父 ID，且父对象与执行对象不同。Host 的 `rootOf` MUST 能查到执行对象的树根，树根 MUST 是 Host 当前登记的同一个 live 对象、与执行对象不同，并且父对象的 `rootOf` MUST 得到同一个树根对象。通过后调用者为 `{channel:<该 channel>, address:<地址>}`。`allowlist` 模式不约束托管调用者，其空间权限由 Leader 对接入方的授权和成员绑定共同决定。
+3. 普通会话被任一接入方声明、多个接入方声明同一会话（含仅供冲突检测的声明），或托管身份所需的声明、来源、绑定或 Host 查询证据缺失、冲突或查询失败时，MUST 以 `COLLAB_CALLER_UNAVAILABLE` 拒绝。托管身份校验失败时 MUST NOT 回退为普通会话。
 
 解析结果 SHALL 每次调用重新计算，MUST NOT 缓存。
 
-在途调用同样要防住。每次工具调用与句柄调用，插件 SHALL 在入口创建一个调用级守卫，并随命令或读取交给内核（见内核"调用级守卫在提交与读取边界重验"）。守卫捕获入口时的执行 agent 对象、解析出的 `{channel, address}`，以及托管调用者所属句柄的接入代际（每次 `attach` 递增）。被调用时，它同步重新执行入口的全部条件：
+每次工具调用与以实际执行会话为调用者的句柄调用，插件 SHALL 在入口创建调用级守卫，并随命令或读取交给内核（见内核“调用级守卫在提交与读取边界重验”）。守卫捕获执行 agent 对象、解析出的 `{channel, address}`，以及托管调用者所属句柄的接入代际（每次 `attach` 递增）、精确的直接父与树根对象和可选戳。守卫 SHALL 在最终边界同步重验以下条件。
 
-- 该 agent 对象仍是 Host 当前对象，且 `agent.id === agent.session.id`；
-- 未归档，不在 `denySessionIds` 中；
-- 普通会话仍满足 `admission`，且不被任何接入方认领；
-- 托管调用者的接入代际仍是当前代际，且 `resolveCaller` 对该 agent 仍返回同一地址。
+- 执行 agent 对象仍是 Host 当前对象，`agent.id === agent.session.id`，且仍未归档、不在 `denySessionIds` 中、来源不是 `side`；
+- 普通会话仍满足准入与身份检查，且没有任何接入方声明；
+- 托管调用者仍满足来源、唯一声明、直接父绑定及树归属检查，且 channel、地址、接入代际、直接父对象、树根对象与戳的规范 JSON 均与入口一致。
 
-任一不满足即返回假。因此，以下任一情况发生时，已在途的调用也不能完成，即使台账尚未退役该成员：接入方解除绑定、Host 换了 agent 对象、会话被归档、句柄 dispose 后又重新 attach。
+任一条件不满足时守卫返回假，已在途的调用 MUST 失败，即使台账尚未退役该成员。接入方解除绑定、同 ID 的执行 agent、直接父或树根对象被替换、会话被归档，以及句柄 dispose 后重新 attach，均会使旧调用失效。
 
-- 内核的 `COLLAB_CALLER_STALE` SHALL 映射为 `COLLAB_CALLER_UNAVAILABLE`；`COLLAB_BINDING_CHANGED` 原样返回，表示可用原 cmdId 重试。
+- 内核的 `COLLAB_CALLER_STALE` SHALL 映射为 `COLLAB_CALLER_UNAVAILABLE`。句柄本身已失效时仍按句柄规则返回 `COLLAB_CHANNEL_DETACHED`。`COLLAB_BINDING_CHANGED` 原样返回，表示可用原 cmdId 重试。
 - `collab_status` 只经 host-index 读取，所以 SHALL 在最后一个 await 之后、返回之前自行调用同一守卫，返回假时输出 `COLLAB_CALLER_UNAVAILABLE`。
-- `resolveCaller` 必须基于接入方已异步核验过的内存投影，不能靠省略核验来满足同步接口。
 
 #### Scenario: 受管子会话以托管成员身份写入
-- **GIVEN** 子会话 L（subagent，delegationDepth 1）被 `pet-locus` 接入方解析为 `loc:1`；`loc:1` 是空间 S 的托管成员 `locus-a`
+- **GIVEN** 子会话 L（subagent，delegationDepth 1）满足托管调用者准入条件，且 `pet-locus` 接入方声明的地址为 `loc:1`；`loc:1` 是空间 S 的托管成员 `locus-a`
 - **WHEN** L 调用 `collab_send_message` 给 `aily`
 - **THEN** 提交的 actor 为 `locus-a`
 
@@ -744,13 +751,15 @@ next[]: kind spaceId tool
 
 #### Scenario: 在途调用在失效后不能完成
 - **GIVEN** L（agent 对象 A）已通过入口，被解析为 `locus-a`（`loc:1`）；它的 `collab_send_message` 与另一次 `collab_read` 都停在内核的 presence 采样
-- **WHEN** 分别在四次独立运行中，于采样挂起期间：
+- **WHEN** 分别在独立运行中，于采样挂起期间：
   1. 接入方让 `resolveCaller(A)` 返回 `undefined`；
-  2. Host 把该会话的当前 agent 对象换成 A′，接入方对 A′ 仍返回 `loc:1`；
+  2. Host 把该会话的当前 agent 对象换成 A′，接入方对 A′ 仍返回相同的地址和直接父 ID；
   3. 归档该会话；
-  4. 句柄 dispose 后，同 channel 重新 attach，新 adapter 对 A 仍返回 `loc:1`。
+  4. 句柄 dispose 后，同 channel 重新 attach，新 adapter 对 A 仍返回相同的地址和直接父 ID；
+  5. Host 替换同 ID 的直接父或树根对象，新对象仍满足入口的父和树根校验；
+  6. 执行会话失去 `subagent` 来源，或执行对象的树根与直接父的树根不再一致。
   每次之后释放采样
-- **THEN** 四次运行中，发送都返回 `{"error":{"code":"COLLAB_CALLER_UNAVAILABLE"}}`，日志字节不变、无投递；读取返回同一错误、不含空间数据。第 2、4 种情况下，随后由 A′ 或新句柄发起的新调用成功
+- **THEN** 每次运行中，发送都返回 `{"error":{"code":"COLLAB_CALLER_UNAVAILABLE"}}`，日志字节不变、无投递；读取返回同一错误、不含空间数据。第 2、4 种情况下，随后由 A′ 或新句柄发起的新调用成功
 
 #### Scenario: 状态入口在返回前重验
 - **GIVEN** L 的 `collab_status` 停在 host-index 读取
@@ -776,6 +785,21 @@ next[]: kind spaceId tool
 - **GIVEN** `locus-a`（地址 `loc:1`）是空间 S 的 active 托管成员，有一条发给它的需回复消息；种子名单含会话 D
 - **WHEN** L 调用 `collab_status`
 - **THEN** S 出现在 `spaces` 中，`self` 为 `locus-a`；`pending.replies` 含该消息
+
+#### Scenario: 实时及在途侧会话不能成为调用者
+- **GIVEN** 一个在允许名单内、深度为零的侧会话，即使询问接入方也只有一个接入方会声明它；另有一个已通过入口、等待最后一次读写检查的调用，其执行会话此时的 `origin` 变为 `side`
+- **WHEN** 侧会话调用协作工具或经已接入的句柄调用 `command` 或 `read`，或释放等待最终检查的调用
+- **THEN** 返回 `COLLAB_CALLER_UNAVAILABLE`，不返回空间内容、不提交、不投递，且在识别 `side` 后不询问接入方
+
+#### Scenario: 托管子会话的父关系与绑定不符
+- **GIVEN** 只有一个接入方声明该执行会话
+- **WHEN** 会话缺少官方委派来源、声明的直接父 ID 与 header 不匹配（包括同根的其它会话）、绑定父不在 Host 当前登记中，或 Host 无法证实绑定父与执行对象属于同一树根
+- **THEN** 协作工具和仍有效句柄的读写返回 `COLLAB_CALLER_UNAVAILABLE`，不回退到普通成员身份，不返回空间内容、不提交、不投递
+
+#### Scenario: 旧声明只参与冲突检测
+- **GIVEN** 接入方声明的是官方受托子会话 L，返回非空字符串地址或 `{address, stamp?}`；另一接入方可以为 L 提供完整有效的绑定声明
+- **WHEN** 分别在只有旧声明以及旧声明与有效绑定声明同时存在的情况下调用协作工具或有效句柄的读写
+- **THEN** 两种情况均返回 `COLLAB_CALLER_UNAVAILABLE`，不返回空间内容、不提交、不投递
 
 ### Requirement: 接入方以真实调用会话执行带附加数据的命令
 
@@ -892,7 +916,7 @@ handler 正常返回只表示接入方已接受该次投递。
 - `convention` 读取不投影。
 
 #### Scenario: 托管调用者写入带戳且 cmdId 带命名空间
-- **GIVEN** L 解析为 `{address:'pet:s1', stamp:{pet:{locusId:'a'}}}`
+- **GIVEN** L 满足托管调用者准入条件，接入方声明为 `{address:'pet:s1', parentSessionId:'P', stamp:{pet:{locusId:'a'}}}`
 - **WHEN** L 以 `cmdId:'c-1'` 调用 `collab_create_item` 创建 request `todo-1`
 - **THEN** `item/created` 的 `ext` 为 `{pet:{locusId:'a'}}`；收据的 cmdId 以 `sha256` 前缀开头并以 `:c-1` 结尾；L 的调用参数中不含 `ext`
 
