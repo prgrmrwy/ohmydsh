@@ -9,10 +9,12 @@ dsh-memex 跑在另一台机器上时，它的「打开卡片」按钮会把浏�
 
 ## 安装
 
-与两端一起安装：[dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.6.1（以 GitHub Release tarball 分发）和 `dsh-memex`。
+与两端一起安装：[dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.6.1（以 GitHub Release tarball 分发）和 `dsh-memex`。bridge 版本按宿主选择：DSH 0.3 用 0.7.x，DSH 0.2 用 0.6.5。
 
 ```sh
-dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.4/dsh-cockpit-bridge-0.6.4.tgz
+# DSH 0.3 宿主
+dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.7.0/dsh-cockpit-bridge-0.7.0.tgz
+# DSH 0.2 宿主改用：https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.5/dsh-cockpit-bridge-0.6.5.tgz
 dsh plugin --profile web add dsh-cockpit-memex-browse-shim
 ```
 
@@ -20,7 +22,7 @@ dsh plugin --profile web add dsh-cockpit-memex-browse-shim
 
 ## 0.2.0 行为与前置
 
-- 要求 bridge 提供 `cockpitBridge.forwards`（正式部署 pin 0.6.4）。不再支持旧 `portForward` / channel register / publish 契约。
+- 要求 bridge 提供 `cockpitBridge.forwards`，bridge 0.6.1 起提供。不再支持旧 `portForward` / channel register / publish 契约。
 - 无顶层 inject；完整 dotted name 单次 `ctx.get()` 读取，支持两端任意加载顺序。
 - 使用 `acquire(devicePort, holder)`，按端口单飞；holder 含随机绑定标识，避免旧绑定的迟到释放影响替换绑定。
 - starting/retrying/paused 通过 `onChange` 等待 ready，最长 15 秒。只交付当前 `handle.address.url`，不缓存 URL、不自行重试。打开后保留 holder，避免标签页刚打开隧道就被回收。
@@ -38,7 +40,7 @@ dsh plugin --profile web add dsh-cockpit-memex-browse-shim
 <!-- section: removal -->
 本 shim 连接两端：`dsh-cockpit-bridge` 的 **`cockpitBridge.forwards` 端口转发服务**，与 `dsh-memex` 的 **`dshMemex.browseAddress` 注册点**。两端源码与依赖互不引用，shim 是两者唯一的交汇点。
 
-当你不再通过 dsh-cockpit 跨机器打开 memex 卡片，或任一端原生提供该集成时即可移除：删除 manifest 条目 → `dsh build` → 重启，两端无需迁移。需要回滚旧 shim 时必须同时回滚 bridge 到提供旧服务的版本；不要把 0.1.1 shim 与 bridge 0.6.x 混用。
+当你不再通过 dsh-cockpit 跨机器打开 memex 卡片，或任一端原生提供该集成时即可移除：删除 manifest 条目 → `dsh build` → 重启，两端无需迁移。需要回滚旧 shim 时必须同时回滚 bridge 到提供旧服务的版本；不要把 0.1.1 shim 与 bridge 0.6.x 及之后版本混用。
 
 ## 来源与许可证
 

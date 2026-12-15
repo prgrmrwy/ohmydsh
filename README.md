@@ -9,10 +9,12 @@ The only deployment-side coupling point: it registers the bridge's port forwardi
 
 ## Install
 
-Install it next to both ends: [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.6.1 (distributed as a GitHub Release tarball) and `dsh-memex`.
+Install it next to both ends: [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) >= 0.6.1 (distributed as a GitHub Release tarball) and `dsh-memex`. Pick the bridge release by host version: DSH 0.3 needs bridge 0.7.x, DSH 0.2 uses 0.6.5.
 
 ```sh
-dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.4/dsh-cockpit-bridge-0.6.4.tgz
+# DSH 0.3 hosts
+dsh plugin --profile web add https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.7.0/dsh-cockpit-bridge-0.7.0.tgz
+# DSH 0.2 hosts: https://github.com/prgrmrwy/dsh-cockpit/releases/download/dsh-cockpit-bridge-v0.6.5/dsh-cockpit-bridge-0.6.5.tgz
 dsh plugin --profile web add dsh-cockpit-memex-browse-shim
 ```
 
@@ -20,7 +22,7 @@ Then restart DSH web. Uninstall with `dsh plugin --profile web remove dsh-cockpi
 
 ## 0.2.0 behaviour and prerequisites
 
-- Requires the bridge to provide `cockpitBridge.forwards` (the production deployment pins 0.6.4). The old `portForward` / channel register / publish contracts are no longer supported.
+- Requires the bridge to provide `cockpitBridge.forwards`, available from bridge 0.6.1. The old `portForward` / channel register / publish contracts are no longer supported.
 - No top-level `inject`; each service is read once with a full dotted name through `ctx.get()`, so any load order of the two ends works.
 - It uses `acquire(devicePort, holder)`, single-flight per port; the holder carries a random binding id so that a late release from an old binding cannot affect its replacement.
 - starting/retrying/paused states wait for ready through `onChange`, for at most 15 seconds. Only the current `handle.address.url` is delivered; no URL is cached and the shim does not retry by itself. After opening, the holder is kept so the tunnel is not reclaimed right after the tab opens.
@@ -38,7 +40,7 @@ Independent package test/typecheck/build. The integration regression uses memex'
 <!-- section: removal -->
 This shim connects two ends: the **`cockpitBridge.forwards` port-forwarding service** of `dsh-cockpit-bridge` and the **`dshMemex.browseAddress` registry** of `dsh-memex`. Their sources and dependencies do not reference each other; the shim is the only place they meet.
 
-Remove it when you no longer open memex cards across machines through dsh-cockpit, or when either end ships the integration natively: delete the manifest entry → `dsh build` → restart; neither end needs any migration. Rolling back to an older shim must also roll the bridge back to a version that provides the old service; never mix the 0.1.1 shim with bridge 0.6.x.
+Remove it when you no longer open memex cards across machines through dsh-cockpit, or when either end ships the integration natively: delete the manifest entry → `dsh build` → restart; neither end needs any migration. Rolling back to an older shim must also roll the bridge back to a version that provides the old service; never mix the 0.1.1 shim with bridge 0.6.x or later.
 
 ## Source and license
 
