@@ -10,7 +10,7 @@
 - **BREAKING** 对齐 Node `^24.22.3 || >=26.13.1`、Cordis 4.2、React 19 和 0.3 的 Host、客户端、会话与工具 API。更新启动器和 noPet 停止流程。
 - **BREAKING** 迁移 AUTO 允许路由读取、裁判与协作身份核验、Pet 单个子会话释放及浏览器鉴权。无法证明身份、权限或释放结果时拒绝相应操作。
 - 显式关闭 `locus-base` 与 `dsh-pet-executor` 的补丁工具。Web 搜索固定 DeepSeek Search API，接受个性化推荐默认值，保留 session-id-copy。
-- 对 subscriptions-sandbox-shim 和 connection-webserver 分别做对照验证，仅在证实冗余后停用。image-gen 设置页若失效则暂时禁用并向上游反馈。
+- 按用户选择，默认不安装订阅 provider 及其 sandbox shim，延后 Cockpit 桥接和两个配套 shim。保留原 pin、源码和用户数据。保留独立验证仍需要的 connection-webserver。image-gen 设置页若失效则暂时禁用并向上游反馈。
 - **BREAKING** 旧宿主可能拒读 0.3 新增的会话事件。切换前必须通过离线恢复演练。
 
 ## Capabilities

@@ -26,12 +26,12 @@
 - [x] 3.7 迁移 Pet 的 QA、Locus 和存储接线，验证 QA 和 Locus 忙时及冷恢复追问的用户来源、消息 ID 和下一轮排队，验证过期父零释放、单目标释放、兄弟隔离、失效句柄、冷恢复、失败补偿、并发唤醒与 CAS 失败。
 - [x] 3.8 在两个 Pet preset 关闭 applyPatch，补齐执行守卫，核对原生与 PTC 工具。真实绑定会话验证补丁源和移动目标、软链接、工作目录切换和只读权限。
 - [x] 3.9 迁移 host-browsing 与 Pet 鉴权，验证入口、iframe、SW、WS、拒绝路径与 503，检查日志无凭据。
-- [ ] 3.10 升级 better-sidebar 0.34.1，复核全部远端插件的加载和功能。验证 cockpit-bridge 和 image-gen。后者设置页失效时禁用并提交脱敏的上游问题，记录恢复条件。
-- [x] 3.11 固定搜索 provider，核对推荐默认值、拒答分类、session-id-copy、文件观察与心跳。逐项对照测试 sandbox shim 与 connection-webserver，仅停用证实冗余项并记录证据。
+- [ ] 3.10 升级 better-sidebar 0.34.1，复核本轮启用的远端插件。验证订阅及其 shim、Cockpit 及两个 shim 均不安装，旧配置保留。验证 image-gen。其设置页失效时禁用并提交脱敏的上游问题，记录恢复条件。
+- [x] 3.11 固定搜索 provider，核对推荐默认值、拒答分类、session-id-copy、文件观察与心跳。逐项对照测试 sandbox shim 与 connection-webserver，记录证据。订阅关闭时配套 shim 同停，保留 connection-webserver。
 
 ## 4. 验收和恢复
 
 - [x] 4.1 逐包执行适用的 typecheck、test、build 和接线验证，运行根 `npm test`、`npm run check:artifacts`，逐项解释差异与跳过项。
-- [ ] 4.2 隔离运行 `dsh build` 并验证第二次无变化，再运行 `ws prepare-preview` 和 `dsh`。按实际预览地址复跑同一能力基线，核对加载来源唯一、UI 交互、真实请求和停止。避开日常 Host。
+- [ ] 4.2 隔离运行 `dsh build` 并验证第二次无变化，在纯合成副本直接用 `dsh` 启动 Web，避开会导入真实账号的 `ws prepare-preview`。按隔离地址复跑本轮启用项的能力基线，核对加载来源唯一、UI 交互、真实请求和停止。避开日常 Host。
 - [x] 4.3 在离线数据副本演练升级写入及旧版完整恢复，核对 JSONL、SQLite、配置、会话可读性和校验值，记录新增数据处理办法。
 - [ ] 4.4 通过 SSH 在 devbox 检出精确候选提交，隔离依赖、构建目录、DSH_HOME 和端口执行干净构建及场景矩阵。代理初始化或网络失败则停止，不以本机预览替代。保留脱敏验收摘要，执行严格校验与评审，同步规范并归档。记录生产切换和回退步骤，单独确认合入、部署和重启权限。

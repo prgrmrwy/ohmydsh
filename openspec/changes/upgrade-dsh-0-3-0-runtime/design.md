@@ -19,7 +19,7 @@
 - npm `@deepseek-ai/dsh@0.3.0-rc.1` 要求 `^24.22.3 || >=26.13.1`。当前 Node v24.22.1 不满足。使用隔离的兼容 Node，统一根 engines、版本文件、bootstrap、Shell/Windows 入口及 CI。安装前的检查不能依赖尚未安装的模块。覆盖 24.22.1、24.22.3、25、26.13.0、26.13.1。
 - 18 个本地包中 15 个声明 `<0.3.0-0`。逐包核对 peer、dev、runtime、版本、变更记录及 manifest。另查 collab-kernel 与两个 cockpit shim 的实际接线。迁移 native registry、Team 包名与工具、Session store/data、测试装配和移除的子路径。React 19 对齐 JSX 类型及外置依赖。Cordis 4.2 通过公开根标识访问根上下文，处理聚合错误，按官方发布物重建 noPet 模块清单并验证停止。
 - Magpie 参考 [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 的 `440e3abb`，核对镜像差异。测试使用 settings-controller 的 `ModelController.catalog()`，验证 `resolveModelInfo` 失败、推理元数据和 `INVALID_TOOL_ARGUMENTS` 重试，避免手写简化目录掩盖回归。
-- better-sidebar 0.34.1 随 0.3 切换。逐个验证所有启用的远端包，含 cockpit-bridge tarball 的来源和实际加载。image-gen 依赖旧设置注入点，实测设置读写和生图工具。设置页失效则 `enabled: false`，保留配置，记录可复现的上游 issue 和恢复条件。
+- better-sidebar 0.34.1 随 0.3 切换。逐个验证所有启用的远端包，本轮排除 Cockpit 桥接和两个配套 shim。恢复前验证正式发布物在 0.3 上能上报运行、完成未读与清除，并复测两个 shim。image-gen 依赖旧设置注入点，实测设置读写和生图工具。设置页失效则 `enabled: false`，保留配置，记录可复现的上游 issue 和恢复条件。
 
 ### 3. 身份与生命周期
 
@@ -33,8 +33,10 @@
 ### 4. 工具、鉴权和默认值
 
 - 用目标工具注册表验证作用域内可执行工具，分别覆盖原生和 PTC。两个 Pet preset 显式设置 `applyPatch: false`，Locus 主会话执行守卫同步拒绝 `apply_patch`。验证子会话只读和高权限组合、新 Team 工具、工作目录切换、跨根补丁和 symlink。
-- host-browsing 与 Pet 通过官方受保护路由取得 owner Peer，使用官方入口 URL。WS 在升级时要求认证，让官方 Token 能登记连接并在撤销登录时关闭隧道。验证 iframe、SW、WS、索引、拒绝和服务不可用分支，避免泄露令牌。分别撤下 connection-webserver 与 sandbox shim 做对照，前者检查接线唯一和鉴权，后者检查订阅工具参数、权限与历史恢复。任一不等价就恢复对应项。保留文件观察、心跳和 session-id-copy，验证无重复接线。
+- host-browsing 与 Pet 通过官方受保护路由取得 owner Peer，使用官方入口 URL。WS 在升级时要求认证，让官方 Token 能登记连接并在撤销登录时关闭隧道。验证 iframe、SW、WS、索引、拒绝和服务不可用分支，避免泄露令牌。分别撤下 connection-webserver 与 sandbox shim 做对照，前者检查接线唯一和鉴权，后者检查订阅工具参数、权限与历史恢复。对照显示两者均有作用。保留 connection-webserver。用户本轮不安装订阅 provider，配套 shim 同时停用。保留既有账号文件，恢复前重新检查输入框、授权数据迁移及部署权限。保留文件观察、心跳和 session-id-copy，验证无重复接线。
 - Web 搜索固定 `deepseek-search-api`，分别验证 DeepSeek 与 Magpie 路由、缺 key 提示及无意外 Messages 请求。保留个性化推荐默认行为。核对 `CONTENT_REFUSED` 分类。
+
+本轮预览只用合成数据。托管 `ws prepare-preview` 会复制日常登录配置并共享记忆库，改用隔离副本的启动器和独立浏览器验证。比较从 27 项清理与全新安装后的精确加载集合、设置和请求，不接入日常 GUI。devbox 仍需单独验收。
 
 ## Risks / Trade-offs
 
