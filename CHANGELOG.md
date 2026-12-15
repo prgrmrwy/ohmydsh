@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+- **支持 DSH 0.3（`0.3.0-rc.1`）。** `engines.dsh` 与全部 `@deepseek-ai/dsh-*` peer 抬到 `>=0.3.0-rc.1 <0.4.0-0`，`@deepseek-ai/cordis` 抬到 `^4.2.0`；运行时行为不变，装到 0.3 上照旧注册 `dsh-magpie-connector-<owner>` 路由。适配的两处宿主变化：浏览器模型目录投影在 0.3 挪进了 `@deepseek-ai/dsh-api-settings-controller`（不再是 `SessionController` 的方法），测试里的投影 helper 改为直接读 `llm.listProviders()` + `llm.listModels()` 重建同一形状；DSH 0.3 的 `DEFAULT_RETRYABLE_CODES` 新增 `INVALID_TOOL_ARGUMENTS`，重试策略继承的规范码因此多一个，重试用例同步。`0.3.0` 起不再声明旧版区间，装回 0.2.x 会被 `engines.dsh` 拦下。
+
 ## 0.7.7 — 2026-12-11
 
 - **修复空工具调用或仅推理回复导致轮次静默结束（prgrmrwy/dsh-magpie-connector#19）。** 上游以 `toolUse` 结束却没有工具调用，或以 `stop` 结束却只有推理/空白文本时，现在返回 `EMPTY_RESPONSE`，交给 DSH 既有重试策略处理；正常文本、工具调用和输出上限的结束语义不变。
