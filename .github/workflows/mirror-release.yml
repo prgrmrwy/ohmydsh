@@ -90,7 +90,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Resume the three Magpie steps together after ohmydsh adopts DSH 0.3.
       - name: Configure deploy key
+        if: matrix.dir != 'dsh-magpie-connector'
         env:
           KEY: ${{ secrets[matrix.secret] }}
         run: |
@@ -101,6 +103,7 @@ jobs:
           echo "GIT_SSH_COMMAND=ssh -i ~/.ssh/mirror -o IdentitiesOnly=yes" >> "$GITHUB_ENV"
 
       - name: Sync both ways
+        if: matrix.dir != 'dsh-magpie-connector'
         id: sync
         run: |
           git config user.name "github-actions[bot]"
@@ -113,6 +116,7 @@ jobs:
             ${{ inputs.force && '--force' || '' }}
 
       - name: Tag new version
+        if: matrix.dir != 'dsh-magpie-connector'
         run: |
           remote="git@github.com:prgrmrwy/${{ matrix.repo }}.git"
           split="${{ steps.sync.outputs.split }}"
