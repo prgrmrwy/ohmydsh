@@ -1,8 +1,10 @@
 # Changelog
 
-## 未发布
+## 0.8.0 — 2026-12-15
 
-- **支持 DSH 0.3（`0.3.0-rc.1`）。** `engines.dsh` 与全部 `@deepseek-ai/dsh-*` peer 抬到 `>=0.3.0-rc.1 <0.4.0-0`，`@deepseek-ai/cordis` 抬到 `^4.2.0`；运行时行为不变，装到 0.3 上照旧注册 `dsh-magpie-connector-<owner>` 路由。适配的两处宿主变化：浏览器模型目录投影在 0.3 挪进了 `@deepseek-ai/dsh-api-settings-controller`（不再是 `SessionController` 的方法），测试里的投影 helper 改为直接读 `llm.listProviders()` + `llm.listModels()` 重建同一形状；DSH 0.3 的 `DEFAULT_RETRYABLE_CODES` 新增 `INVALID_TOOL_ARGUMENTS`，重试策略继承的规范码因此多一个，重试用例同步。`0.3.0` 起不再声明旧版区间，装回 0.2.x 会被 `engines.dsh` 拦下。
+- **支持 DSH 0.3。** Connector 0.8.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.1` 验证。仍在使用 DSH 0.2.x 的用户请固定 `dsh-magpie-connector@0.7.7`，不要直接跟随 `latest`。
+- 保留原有网关设置和 `dsh-magpie-connector-<owner>` 路由。同步更新模型目录和重试策略测试，覆盖 DSH 0.3 新增的可重试错误码 `INVALID_TOOL_ARGUMENTS`。
+- 感谢 @abworks-dev 在 [#21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 中贡献适配。
 
 ## 0.7.7 — 2026-12-11
 
