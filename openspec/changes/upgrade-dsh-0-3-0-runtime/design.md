@@ -36,7 +36,7 @@
 - host-browsing 与 Pet 通过官方受保护路由取得 owner Peer，使用官方入口 URL。WS 在升级时要求认证，让官方 Token 能登记连接并在撤销登录时关闭隧道。验证 iframe、SW、WS、索引、拒绝和服务不可用分支，避免泄露令牌。分别撤下 connection-webserver 与 sandbox shim 做对照，前者检查接线唯一和鉴权，后者检查订阅工具参数、权限与历史恢复。对照显示两者均有作用。保留 connection-webserver。用户本轮不安装订阅 provider，配套 shim 同时停用。保留既有账号文件，恢复前重新检查输入框、授权数据迁移及部署权限。保留文件观察、心跳和 session-id-copy，验证无重复接线。
 - Web 搜索固定 `deepseek-search-api`，分别验证 DeepSeek 与 Magpie 路由、缺 key 提示及无意外 Messages 请求。保留个性化推荐默认行为。核对 `CONTENT_REFUSED` 分类。
 
-本轮预览只用合成数据。托管 `ws prepare-preview` 会复制日常登录配置并共享记忆库，改用隔离副本的启动器和独立浏览器验证。比较从 27 项清理与全新安装后的精确加载集合、设置和请求，不接入日常 GUI。devbox 仍需单独验收。
+本轮预览只用合成数据。托管 `ws prepare-preview` 会复制日常登录配置并共享记忆库，改用隔离副本的启动器和独立浏览器验证。比较从 27 项清理与全新安装后的精确加载集合、设置和请求，不接入日常 GUI。原定在 devbox 做精确提交验收。devbox 无法连接，经用户批准，本次改在本机无共享对象的独立检出执行，通用规则不变。
 
 ## Risks / Trade-offs
 

@@ -218,7 +218,26 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 两组的 Web profile 均从原 27 项集合精确减去上述五个包，22 个唯一 bundle、25 个直接依赖。五项均从依赖、安装目录、官方 `--profile web --dump-config`、客户端入口及批次消失。四个合成哨兵覆盖订阅与旧 router 认证、订阅设置及驾驶舱设置，清理和停服后逐字节、0600 不变。
 - 两组分别用隔离启动器启动 127.0.0.1:3246，Chromium 各 19/19。匿名文档、Pet、Magpie、AUTO 返回 401，认证文档和 Pet 返回 200。工作区、宽度、侧栏、Pet、Magpie、AUTO、Memex 和设置入口正常。订阅与驾驶舱设置均缺席，未观测到相应 URL 请求。三批客户端加载无重复、失败或缺失，页面及控制台错误均为零。手选 Magpie，回环网关收到 high 正文和 low 标题，两笔流请求均 200，正文可见。按进程身份停服，端口及 Pet 描述符释放。未使用真实账号、共享库或托管预览播种。旧订阅模型的自动改选未验证，切换时需复核默认模型。
 - Worktree controls 19 项、Memex browse-address 12 项、两个驾驶舱 shim 4 和 20 项均通过。覆盖模拟本机编辑器 URI 和本地浏览地址，未启动外部编辑器或连接真实记忆库。设置 `DSH_TEST_OFFICIAL_RUNTIME` 为隔离官方安装目录后根测试 815/815，零跳过。产物检查和 OpenSpec 严格校验通过。
-- 4.4 未通过。SSH 严格校验找不到 devbox 受信任的 ED25519 或 ECDSA 主机密钥，连接在登录前停止。代理初始化、精确提交检出和远端验收均未执行。生产合入、部署、重启和 Connector 恢复自动回流均未执行。
+- devbox 未执行。SSH 严格校验找不到 devbox 受信任的 ED25519、ECDSA 或 RSA 主机密钥，连接在登录前停止。代理初始化、远端检出和远端验收均未执行。
+
+### 本机候选验收（4.4，用户批准的地点例外）
+
+- 用户确认 devbox 等机器当前无法连接，指定本机或 ohmysa 机器替代。本次选本机，仅替换验收地点，不计 devbox 通过，不修改 `staged-upgrade-execution` 的通用要求。
+- `git clone --no-local --no-checkout` 后 detach 到 `d661aa800db551004c642faed63506e1ec1378d2`，HEAD 一致、工作树干净、无 alternates。独立 HOME、DSH_HOME、XDG、依赖和产物，全局 Git 配置置空。`npm ci` 后 115 个 `@deepseek-ai/dsh*` 锁条目均为 0.3.0-rc.1，Node 24.22.3。构建命令设 `pnpm_config_ignore_scripts=true`，连续 `dsh build` 73→0。
+- 14 个 `file:` 依赖都指向新检出的 `packages/`，22 个 bundle 与前述两组一致。官方 `--profile web --dump-config` 含 Magpie，不含订阅、驾驶舱、订阅 shim 及旧目录路径。
+- 隔离启动器启动 127.0.0.1:3246，Host 进程环境的 HOME 与 DSH_HOME 指向新检出的合成目录。Chromium 19/19，三批客户端无缺失、失败或重复，页面错误为零。浏览器探针模拟 `navigator.onLine`，未改写插件响应。Magpie 正文 high、标题 low 两笔流请求均 200，按进程身份停服，端口及描述符释放。19 项是默认组合冒烟，各能力的完整实测见本文件前述分节。
+- 根测试 815 项中 812 通过、1 跳过（需要 user systemd）、2 失败。一个 Unix socket 子用例 `dir-input-07` 因测试临时目录路径过长报 `listen EINVAL`，连同父测试共计 2 项失败。改用系统默认短临时目录单独重跑该文件 19/19。首次重跑时临时目录在工作树内，磁盘写满导致中止，清理后重做。
+- 未合入、部署或重启，未恢复 Connector 自动回流，未使用真实账号或共享记忆库。
+
+## 生产切换与回退步骤（待授权）
+
+1. 合入前核对主 checkout 分支与本地 main。本地 main 为 `0fa79220`，与远端 main 的 Connector 暂停提交 `4ccb20a0` 不同。先整合最新远端 main 并保留暂停条件，确认最终候选差异后再申请合入。用户批准后用 `node scripts/ws-merge.mjs ws/https-github-com-prgrmrwy-dsh-magpie-connector-p --yes`，不裸跑 git merge。
+2. 生产主机先装 Node `^24.22.3 || >=26.13.1`，现有 24.22.1 会在安装前被拒。
+3. 取得用户停机授权后停止 Host，核对所有写入进程均已退出。按 4.3 的离线顺序对 `~/.dsh` 取一致快照，核对 SQLite 两库及 WAL/SHM、会话 JSONL 与关联路径，外置记忆库和凭据库另行独立备份，记录校验值和权限。任一项无法证明一致时不得切换。订阅已停用，数据保留不迁移。
+4. 从主 checkout 执行 `dsh build`，连续第二次应无变化，`grep -c '.worktrees/' ~/.dsh/profiles/web/package.json` 为 0。
+5. Host 已停止，由用户在外部终端启动 `dsh`，不假定当前会话仍可调用 restart。启动后用 `dsh history` 核对，刷新 3080 复查默认组合。旧会话若选过订阅模型，需手动改选。
+6. 合入后在主仓整合独立库已发布的 0.8.0 历史，保留本地官方模型目录测试，再移除 `.github/workflows/mirror-release.yml` 中三处 Connector 暂停条件并复审。
+7. 回退时同样停止所有写入并核对，另存含新增数据的候选目录。恢复第 3 步的快照，以及切换前实际运行的精确代码、清单、锁文件和运行体。`0fa79220` 只是演练基线，切换当时核对一致才可直接使用。`dsh build` 后由用户启动。0.3 写入的新增记录不自动带回，按 4.3 的离线恢复顺序处理。
 
 ## 离线升级与恢复（4.3）
 
