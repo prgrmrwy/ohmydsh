@@ -153,7 +153,7 @@ More mechanisms: [environment-level agent instructions](docs/architecture/agent-
 
 Each machine does the same two things: clone this repository (plus your optional private overlay) and run `dsh build`.
 
-[dsh-cockpit](https://github.com/prgrmrwy/dsh-cockpit) lets you manage and view several machines from one place. It does not distribute configuration; the repository does.
+[dsh-cockpit](https://github.com/prgrmrwy/dsh-cockpit) lets you manage and view several machines from one place. It does not distribute configuration; the repository does. The 0.3 configuration leaves the Cockpit bridge and its two shims disabled.
 
 ## Your configuration
 <!-- section: your-configuration -->
@@ -172,7 +172,6 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 ### Third-party packages
 
 - [archify-dsh](https://github.com/tt-a1i/archify) — Generates interactive architecture, sequence and data-flow diagrams from a conversation.
-- [llm-subscriptions](https://github.com/V1ki/dsh-plugin-subscriptions) — Adds subscription-based providers (Codex, Claude, Grok, Copilot) switchable from the input box.
 - [width-tiers](https://github.com/aaronlei/dsh-width-tiers) — Switches the conversation width between five tiers.
 - [better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) — Turns the sidebar into a service-backed workbench with tabs.
 - [dsh-opencode-session-header](https://github.com/beihzb/dsh-opencode-session-header) — Sends the session header that OpenCode Go requires, fixing missing-session errors.
@@ -206,10 +205,7 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 - [sidebar-session-resources](packages/sidebar-session-resources/README.md) — Collects links and produced files of the current session into a sidebar panel.
 - [dsh-host-browsing](packages/dsh-host-browsing/README.md) — Opens a Host-machine loopback port in a sidebar tab through an authenticated same-origin proxy.
 - [home-network-model-guard](packages/home-network-model-guard/README.md) — Disables Claude models in the input box when the host egress region is restricted.
-- [subscriptions-sandbox-shim](packages/subscriptions-sandbox-shim/README.md) — Strips sandbox escalation fields and orphan tool calls for subscription providers.
 - [dsh-magpie-connector](packages/dsh-magpie-connector/README.md) — Connects a self-hosted Magpie gateway with one real provider route per upstream owner (`Magpie (Claude)`, `Magpie (Codex)`, … on stock DSH), multiple auto-selected connection lines (LAN at home, Cloudflare Access/public outside; per-line keys/Access), usage cards grouped by upstream provider, visibility, default effort and per-session fast mode.
-- [cockpit-worktree-open-shim](packages/cockpit-worktree-open-shim/README.md) — Connects the cockpit remote editor to Worktree Session's open action.
-- [cockpit-memex-browse-shim](packages/cockpit-memex-browse-shim/README.md) — Connects cockpit port forwarding to the memory card browser.
 - [dsh-collab](packages/dsh-collab/README.md) — Lets existing independent sessions share a collaboration ledger by invitation and wakes members on their next turn.
 - [dsh-auto-model-routing](packages/dsh-auto-model-routing/README.md) — In AUTO, keeps the main model and adjusts only its reasoning effort per turn, selects model + effort for fresh sub-agents and shows each decision; a failed judgment turns AUTO off and says why, and model families are data in `src/strategies/`. [Standalone repository](https://github.com/prgrmrwy/dsh-auto-model-routing).
 - [jev-workflow-router-hook](packages/jev-workflow-router-hook/README.md) — Reminds an agent once, when it is about to create an OpenSpec change, to fetch a Jev routing suggestion first; never blocks or calls Jev itself.
@@ -240,10 +236,6 @@ Every enabled entry of `dsh.yaml`, grouped by origin. Third-party items link to 
 - [web-search-provider](patches/web-search-provider.yml) — Pins DeepSeek Search API while preserving the user’s fetch provider. Magpie uses the API key first, then a signed-in DeepSeek account when available.
 - [websocket-heartbeat](patches/websocket-heartbeat.yml) — Config patch that relaxes the official gateway's WebSocket heartbeat to 5 seconds so large histories survive short network hiccups.
 - [ponytail-skills](patches/ponytail-skills.yml) — Composition patch that mounts a dedicated skill provider for the ponytail package only.
-
-### Self-developed, separate repository
-
-- [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) — Bridge between DSH and the dsh-cockpit multi-machine manager, installed from a GitHub release.
 
 ## Contributing
 <!-- section: contributing -->

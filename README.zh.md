@@ -153,7 +153,7 @@ tests/                   仓库级测试
 
 每台机器做同样两件事：clone 本仓库（以及你可选的私有 overlay），然后运行 `dsh build`。
 
-[dsh-cockpit](https://github.com/prgrmrwy/dsh-cockpit) 让你在一处管理和查看多台机器，但不分发配置；配置由本仓库负责。
+[dsh-cockpit](https://github.com/prgrmrwy/dsh-cockpit) 让你在一处管理和查看多台机器，但不分发配置；配置由本仓库负责。 0.3 默认不安装驾驶舱桥接和两个配套 shim。
 
 ## 你的配置
 <!-- section: your-configuration -->
@@ -172,7 +172,6 @@ tests/                   仓库级测试
 ### 第三方 package
 
 - [archify-dsh](https://github.com/tt-a1i/archify) — 在对话中生成可交互的架构图、时序图与数据流图。
-- [llm-subscriptions](https://github.com/V1ki/dsh-plugin-subscriptions) — 增加订阅制 provider（Codex、Claude、Grok、Copilot），可在输入框切换。
 - [width-tiers](https://github.com/aaronlei/dsh-width-tiers) — 在五档之间切换对话区宽度。
 - [better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) — 把侧边栏变成服务化的多标签工作台。
 - [dsh-opencode-session-header](https://github.com/beihzb/dsh-opencode-session-header) — 发送 OpenCode Go 要求的会话头，修复缺少会话 ID 的报错。
@@ -206,10 +205,7 @@ tests/                   仓库级测试
 - [sidebar-session-resources](packages/sidebar-session-resources/README.md) — 把当前会话的链接与产出文件汇总到侧栏面板。
 - [dsh-host-browsing](packages/dsh-host-browsing/README.md) — 在侧栏 tab 里经已认证的同源代理打开 Host 本机的回环端口。
 - [home-network-model-guard](packages/home-network-model-guard/README.md) — 主机出口位于受限地区时，在输入框禁用 Claude 系列模型。
-- [subscriptions-sandbox-shim](packages/subscriptions-sandbox-shim/README.md) — 为订阅 provider 剥离 sandbox 升级字段并清理孤立的工具调用。
 - [dsh-magpie-connector](packages/dsh-magpie-connector/README.md) — 把自托管 Magpie 网关按上游归属接入为多个真实 provider route（原版 DSH 即显示 `Magpie (Claude)`、`Magpie (Codex)` 等分组），支持多线路自动选线（在家 LAN、在外公网/Cloudflare Access；按线路 key/Access），用量卡片按上游 provider 分组，支持可见性、默认 effort 与会话级快速档。
-- [cockpit-worktree-open-shim](packages/cockpit-worktree-open-shim/README.md) — 把驾驶舱的远程编辑器接入 Worktree Session 的打开动作。
-- [cockpit-memex-browse-shim](packages/cockpit-memex-browse-shim/README.md) — 把驾驶舱的端口转发接入记忆卡片浏览。
 - [dsh-collab](packages/dsh-collab/README.md) — 让已有的独立会话通过邀请共享协作台账，并在下一回合唤醒成员。
 - [dsh-auto-model-routing](packages/dsh-auto-model-routing/README.md) — AUTO 下主模型不变、按回合只调整推理投入，并为 fresh 子任务选配模型与投入并展示决策；主判断失败即停用 AUTO 并提示原因，模型家族是 `src/strategies/` 中的数据。[独立仓库](https://github.com/prgrmrwy/dsh-auto-model-routing)。
 - [jev-workflow-router-hook](packages/jev-workflow-router-hook/README.md) — agent 即将创建 OpenSpec change 时提醒一次先取 Jev 路由建议；不阻断，也不自己调用 Jev。
@@ -240,10 +236,6 @@ tests/                   仓库级测试
 - [ponytail-skills](patches/ponytail-skills.yml) — 只为 ponytail 包挂载专属 skill provider 的 composition patch。
 - [web-search-provider](patches/web-search-provider.yml) — 固定使用 DeepSeek 搜索 API，保留用户的抓取设置。Magpie 优先使用 API Key，无 Key 时可使用已登录的 DeepSeek 账号。
 - [websocket-heartbeat](patches/websocket-heartbeat.yml) — 配置补丁：把官方 gateway 的 WebSocket 心跳放宽到 5 秒，使大体量历史在短暂网络抖动时不被断开。
-
-### 自研（独立仓库）
-
-- [dsh-cockpit-bridge](https://github.com/prgrmrwy/dsh-cockpit) — DSH 与 dsh-cockpit 多机器管理器之间的桥接，从 GitHub release 安装。
 
 ## 贡献
 <!-- section: contributing -->
