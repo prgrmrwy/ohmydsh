@@ -151,7 +151,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 启用 `DSH_TEST_OFFICIAL_RUNTIME="$P/bare"`、`DSH_PET_TOOLS_OFFICIAL_PACKAGE` 和 `DSH_PET_QA_OFFICIAL_PACKAGE`（后二者指向该安装的 `@deepseek-ai/dsh/package.json`），运行 `npm exec -w packages/dsh-pet -- vitest run --maxWorkers=4`。恢复测试夹具更新为 `listDescendants`、`rootOf` 和队列 `prompt`。首次全量断言通过但 React 调度器在 jsdom 释放后仍有 6 个未捕获异常，补测试根卸载和调度收尾后复跑，3647 通过、27 跳过、退出 0，包含 `loader-composition` 47/47 和 `locus-host-wiring` 19/19。模拟热重载仍会触发重复 `createRoot` 警告。
 - 复审后统一从 URL 对象取得停机入口的 `origin` 和 `host`，避免端口 80 与 Node 默认 Host 不一致。重新构建 Pet 并带官方认证运行 `locus-{stop-descriptor,stop-launcher-contract,stop-preparation,host-wiring}.test.ts`，45/45。80 与 34567 均验证生成和落盘，未实际监听 80。
 
-## 远端插件分组验证（3.10，进行中）
+## 远端插件分组验证（3.10，初轮）
 
 - 下载清单锁定的 9 个启用远端包。subscriptions、better-sidebar、btw、image-gen 对清单 SHA-512，cockpit-bridge 对清单备注的发布物 SHA-256，其余 4 个对 npm 同版本 `dist.integrity`，逐包确认包名和版本。临时目录 `npm install --ignore-scripts --legacy-peer-deps` 只准备测试材料，不据此认定 peer 兼容或完整部署可用。
 - 全新临时 Web profile，官方 0.3.0-rc.1 base 和 web-app，加 `@tt-a1i/archify-dsh@1.0.0` 原始 bundle 与 `@dietrichgebert/ponytail@5.3.2` 的仓库 `patches/ponytail-skills.yml`。宿主就绪后取 `ctx.skills.snapshot`，目录 complete，Archify 一项和 Ponytail 六项各可见一次。逐个 `ctx.skills.get`，核对 provider、解析后的实际 SKILL.md 路径与正文，7/7 匹配。另用包内 `web-app.architecture.json` 示例副本，设 `meta.output` 为 `out.html`，关闭更新检查并指定限制外联的 Chromium，`node bin/archify.mjs finalize architecture candidate.json out.html --quality showcase --json` 返回 pass 并生成 HTML。
@@ -165,7 +165,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - `@michengai/dsh-btw@1.4.7` 与 subscriptions 同装，浏览器两个入口各一。回环 Messages SSE 下空闲和主请求未结束时各收到一个旁问气泡，服务端记录忙时请求重叠。刷新后两个主回复仍在，页面正文未出现旁问或其回复标识。正常命令完成时未触发恢复轮询。另取页面实际生成的任务 ID 和当前会话 ID 直查恢复接口，匿名 401，认证匹配 200 有结果，换会话 200 无答案标识。此轮和下述桥接副本对照中，额外套接字限制使 Chromium 报告离线，测试页模拟 `navigator.onLine=true`，保留网络限制与本地替身。
 - `dsh-image-gen@0.12.6` 独立 Web profile 的已安装插件详情只有一张设置卡，初始 16 个控件，展开 OpenAI 兼容设置后 25 个，默认提供方未变。保存到工作区 true → false → true 分别刷新读回，合成渠道重载后端点和模型一致，密钥框为空。三个图像工具各声明一次，`generate_image` 真实触发一次本地 `POST /v1/images/generations`，模拟模型、凭据和提示匹配，第二步模型收到一致的 PNG 字节，页面显示图片及完成回复。另一次额外本地 POST 被替身以 400 拒绝，未验证真实计费渠道。设置可用，保留启用，未发上游问题。
 - **未通过** `dsh-cockpit-bridge@0.6.5`。官方 UI 独立状态源看到合成会话 running → 完成未读，驾驶舱替身收到 0 条 `status-snapshot`。带和不带两个 shim 均复现。全量 12 项通过、1 项失败。通过项含加载、握手、设置图标和只读转发列表、真实提问与合成审批的发布清除、断连期间切换会话与恢复后两条确认，以及 Worktree 生成 Remote-SSH URI 和 Memex 转发复用、就绪、地址变化、本机回退与释放。未连真实驾驶舱、SSH 或执行审批。
-- 同一受限浏览器条件下重跑最小对照，原版仍为 0 条。只在临时客户端副本的 `inject` 加入 `uiSession.sessionStatus`，收到 3 条快照，包括同一会话的运行和完成未读。带两个 shim 复跑，断连后首次失败的是状态请求，恢复后两条会话确认到达且快照已清除该会话未读，13 项通过。原版与副本客户端 SHA-256 前缀分别为 `aa8f0ea0bcd7`、`c3304099d751`。上游 `dsh-cockpit-bridge-v0.6.5` 标签的 `packages/dsh-cockpit-bridge/src/client/index.ts` 第 65 行仅声明 sessions 和 uiSession。单行补丁仅做标签源码应用检查及上述产物副本实验，未发布、未用于清单。须取得可固定的兼容发布物并复验，3.10 保持未完成。
+- 同一受限浏览器条件下重跑最小对照，原版仍为 0 条。只在临时客户端副本的 `inject` 加入 `uiSession.sessionStatus`，收到 3 条快照，包括同一会话的运行和完成未读。带两个 shim 复跑，断连后首次失败的是状态请求，恢复后两条会话确认到达且快照已清除该会话未读，13 项通过。原版与副本客户端 SHA-256 前缀分别为 `aa8f0ea0bcd7`、`c3304099d751`。上游 `dsh-cockpit-bridge-v0.6.5` 标签的 `packages/dsh-cockpit-bridge/src/client/index.ts` 第 65 行仅声明 sessions 和 uiSession。单行补丁仅做标签源码应用检查及上述产物副本实验，未发布、未用于清单。须取得可固定的兼容发布物并复验，当时 3.10 未完成。
 
 ## 搜索、推荐和拒答（3.11）
 
@@ -186,7 +186,7 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 首次根套件失败 10 项。同步夹具版本与本地包对齐，恢复二次无变化。noPet 夹具改用 Cordis 根及入口 URL 事件，图标加载真实 slots 并等 React 收尾，示例 pin、搜索索引和三条超长说明同步更新。Linux 重跑 812 通过、2 跳过。Windows 清理夹具只做语法检查，未验证 Windows ACL。
 - 两项默认跳过的 MCP 接线原先仍使用旧注册表和执行参数。设置 `DSH_TEST_OFFICIAL_RUNTIME` 为官方 0.3.0-rc.1 独立安装根，验证真实 stdio 返回约束、批量调用中单一结果 ID、结构化内容和仅卸载 bridge 后工具消失。指向缺包目录两项均失败、无跳过。带完整图执行 `npm test`，814/814，无跳过。
 
-## 隔离构建与分组诊断（4.2，未完成）
+## 隔离构建与分组诊断（4.2，初轮）
 
 - 旧托管预览目录直接升至 0.3.0-rc.1，完整清单四轮变化数为 31、1、0、0。第二轮仅 Memex 的 5 个独立评测文件又共享了硬链接。真实离线 pnpm 11.24.0 + sync 控制实验中，后装 peer 升级能够重建共享 inode，普通无关 add 未复现。原日志缺少逐笔 inode 采样，无法断定具体是哪一笔。`fb425dc7` 在所有包事务完成后、记录成功哈希前统一拆开共享链接。新增用例先复现 nlink 为 2，修正后相关文件 6/6，含官方 MCP 的根测试 815/815，产物检查通过。
 - 在独立 Git 目录使用与 `fb425dc7` 逐字一致的清单和同步脚本、隔离构建依赖缓存、空 HOME 与新 profile 运行两次 `./bin/dsh build`，命令级 `pnpm_config_ignore_scripts=true`。首次 71 项变化，复建无变化，两轮均核对 5 个部署文件与源字节相同且 nlink 均为 1。复用另一份测试 HOME 时曾因 anvil 已被管理而拒绝覆盖，已分离数据根。未验证空缓存及默认脚本策略。
@@ -210,6 +210,15 @@ Pet 全量复跑 3623 通过、27 跳过，至此 52 项均有通过结果。首
 - 旧主线 `2be1305c` 模拟回流后 `npm ci --dry-run` 失败，运行契约从 14/14 降至 12/14。经用户批准，[主仓暂停 Connector 的三个自动步骤](https://github.com/prgrmrwy/ohmydsh/commit/4ccb20a0e0d502d0f70ab154f59fa84a81eb7f9e)，其余六个镜像不变。暂缓期间不要重跑旧同步或手动触发主仓该包的 Release package。合入 0.3 时须先协调独立库已发布历史、保留本地官方模型目录测试，再显式恢复三项条件所暂停的步骤。保留已发布标签。
 - [PR #21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 合并为 `d8e624a0`，文件树与独立验证一致。按用户选择，在独立库仅修改版本与变更日志，`ff05537b` 的 [v0.8.0](https://github.com/prgrmrwy/dsh-magpie-connector/releases/tag/v0.8.0) 通过 [发布工作流](https://github.com/prgrmrwy/dsh-magpie-connector/actions/runs/49491346901)。独立候选类型检查、构建、669 项测试通过。npm `latest` 为 0.8.0，`gitHead`、SRI、来源证明中的仓库、工作流、标签、提交及摘要与实物一致。GitHub 附件与 npm 包逐字节一致，SHA256 `e13348b41c68506b6c0ce8cc95fea18cf2eaf2804a2415e9ce7b486717732640`。在 Node 24.22.3 与 0.3.0-rc.1 依赖下隔离安装正式包并导入 Host 入口。已[通知 #22](https://github.com/prgrmrwy/dsh-magpie-connector/issues/22#issuecomment-7727771959)。DSH 0.2.x 保持 0.7.7。
 - 合成清单只替换订阅为 0.11.1，恢复 Cockpit 三项，沿用本地 Connector，27 个 bundle 构建 73→0。第二份独立构建因空间不足中止，改为复制首份未启动的基线并重定位绝对路径。两组分别调试后实跑，均使用相同的浏览器状态观察器。两份安装树中 bridge 客户端字节相同。原版 0.6.5 在官方状态经历运行、完成未读和切回清除时发送 0 次快照。仅在浏览器响应中补入 `uiSession.sessionStatus` 依赖后，收到 5 次快照，覆盖同一会话三个阶段。两组均验证了握手、远程编辑器 URI 捕获、Memex 转发地址复用和设置行。每组两笔正文和两笔自动标题均返回 200，停服后端口空闲且描述符消失。仅回环替身，无真实 SSH、驾驶舱或共享记忆库。此后用户决定订阅不装、驾驶舱延后。上述修复与迁移只作为将来恢复的前提。
+
+### 默认组合隔离验收（3.10、4.2，2026-12-15）
+
+- `456a1517` 在 0.3.0-rc.1 默认停用订阅 provider、订阅 sandbox shim、驾驶舱桥接及两个配套 shim。与 `1a192612` 对照，运行副本仅两份根 README 不同。前述旧组合的失败保留为恢复前检查，不影响本轮启用项。独立生图入口、Magpie、通用沙箱笔记和 connection-webserver 仍保留。
+- 使用 Linux、Node 24.22.3、独立合成 HOME、两套 DSH_HOME 及分开的 XDG 数据目录，复用隔离工具缓存，构建命令设 `pnpm_config_ignore_scripts=true`。首次磁盘写满，另一次共用 XDG 时 Anvil 拒绝覆盖未托管目录。回收临时依赖后分离目录重做。空白 Web profile 连续 `dsh build` 为 64→0。另用已安装 0.9.12 的 0.3 合成环境清理，24→0。该组验证旧 pin 清理，未操作 0.2 生产数据。
+- 两组的 Web profile 均从原 27 项集合精确减去上述五个包，22 个唯一 bundle、25 个直接依赖。五项均从依赖、安装目录、官方 `--profile web --dump-config`、客户端入口及批次消失。四个合成哨兵覆盖订阅与旧 router 认证、订阅设置及驾驶舱设置，清理和停服后逐字节、0600 不变。
+- 两组分别用隔离启动器启动 127.0.0.1:3246，Chromium 各 19/19。匿名文档、Pet、Magpie、AUTO 返回 401，认证文档和 Pet 返回 200。工作区、宽度、侧栏、Pet、Magpie、AUTO、Memex 和设置入口正常。订阅与驾驶舱设置均缺席，未观测到相应 URL 请求。三批客户端加载无重复、失败或缺失，页面及控制台错误均为零。手选 Magpie，回环网关收到 high 正文和 low 标题，两笔流请求均 200，正文可见。按进程身份停服，端口及 Pet 描述符释放。未使用真实账号、共享库或托管预览播种。旧订阅模型的自动改选未验证，切换时需复核默认模型。
+- Worktree controls 19 项、Memex browse-address 12 项、两个驾驶舱 shim 4 和 20 项均通过。覆盖模拟本机编辑器 URI 和本地浏览地址，未启动外部编辑器或连接真实记忆库。设置 `DSH_TEST_OFFICIAL_RUNTIME` 为隔离官方安装目录后根测试 815/815，零跳过。产物检查和 OpenSpec 严格校验通过。
+- 4.4 未通过。SSH 严格校验找不到 devbox 受信任的 ED25519 或 ECDSA 主机密钥，连接在登录前停止。代理初始化、精确提交检出和远端验收均未执行。生产合入、部署、重启和 Connector 恢复自动回流均未执行。
 
 ## 离线升级与恢复（4.3）
 
