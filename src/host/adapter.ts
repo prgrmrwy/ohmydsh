@@ -92,7 +92,7 @@ export function classifyFailure(message: string, http?: HttpFailure): LlmFailure
   else if (message.startsWith('MAGPIE_')) code = message
   else if (/\b5\d\d\b|server_error|overloaded|internal server error/i.test(message)) code = 'SERVER'
   else if (/\btimed?\s*out\b|timeout/i.test(message)) code = 'TIMEOUT'
-  else if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|other side closed|terminated|premature close|stream ended (?:before|without)/i.test(message)) code = 'TRANSPORT'
+  else if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b|other side closed|terminated|premature close|stream ended (?:before|without)|upstream_http2_stream_error|HTTP\/2 stream failed/i.test(message)) code = 'TRANSPORT'
   else code = 'MAGPIE_GENERATION_FAILED'
   return { code, message, ...extra }
 }

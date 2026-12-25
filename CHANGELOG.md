@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.8.0 — 2026-12-13
+## Unreleased
 
-- 运行体兼容范围改为 `>=0.3.0-rc.1 <0.4.0-0`。使用 DSH 0.2 的用户请保留上一版本。
+- **修复上游 HTTP/2 流失败未触发重试（prgrmrwy/dsh-magpie-connector#23、#24，感谢 @AbelKeithsun）。** 生成流返回 `upstream_http2_stream_error` / `Upstream HTTP/2 stream failed` 时，现在归为可重试的 `TRANSPORT`，交给 DSH 的 `llm-retry`；此前会落到不可重试的 `MAGPIE_GENERATION_FAILED`。
+
+## 0.8.0 — 2026-12-15
+
+- **支持 DSH 0.3。** Connector 0.8.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.1` 验证。仍在使用 DSH 0.2.x 的用户请固定 `dsh-magpie-connector@0.7.7`，不要直接跟随 `latest`。
+- 保留原有网关设置和 `dsh-magpie-connector-<owner>` 路由。同步更新模型目录和重试策略测试，覆盖 DSH 0.3 新增的可重试错误码 `INVALID_TOOL_ARGUMENTS`。
+- 感谢 @abworks-dev 在 [#21](https://github.com/prgrmrwy/dsh-magpie-connector/pull/21) 中贡献适配。
 
 ## 0.7.7 — 2026-12-11
 
