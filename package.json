@@ -38,7 +38,7 @@
     "test:tap": "node scripts/test.mjs --test-reporter=tap"
   },
   "devDependencies": {
-    "js-yaml": "^4.1.0",
+    "js-yaml": "^4.3.3",
     "jsdom": "^26.1.0",
     "semver": "^7.8.6",
     "unrun": "^0.3.1",
