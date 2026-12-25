@@ -78,6 +78,7 @@ test.each([
 
 test.each([
   ['terminated', 'TRANSPORT'], ['fetch failed', 'TRANSPORT'], ['connect ECONNREFUSED 10.0.0.1:3425', 'TRANSPORT'],
+  ['Error Code upstream_http2_stream_error: Upstream HTTP/2 stream failed', 'TRANSPORT'],
   ['upstream overloaded', 'SERVER'], ['Request timed out', 'TIMEOUT'], ['MAGPIE_STREAM_TRUNCATED', 'TRANSPORT'],
   ['MAGPIE_NOT_CONFIGURED', 'MAGPIE_NOT_CONFIGURED'], ['insufficient_quota', 'QUOTA'],
   ["This model's maximum context length is 128000 tokens", 'CONTEXT_WINDOW_EXCEEDED'], ['something odd', 'MAGPIE_GENERATION_FAILED'],
