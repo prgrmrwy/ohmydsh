@@ -456,7 +456,7 @@ customizations:
   - id: dsh-magpie-connector
     type: package
     source: local
-    version: 0.8.0
+    version: 0.8.1
     enabled: true
     brief: 接入自托管 Magpie 网关；按 owned_by 原生分组，含保存前线路检查、用量卡片、侧栏额度卡、生图交接与 Access
     note: '自研 MIT。按 owned_by 注册 dsh-magpie-connector-<owner>，旧单路由无别名。只读线路凭据，探测仅 TCP，undici 直连白名单且拒绝重定向。仅「复制 Key」经 POST 返回单条直连 key，no-store，仅写剪贴板，Access 不回传。生图只读 GET /models?kind=image，可复制 Base URL、Key、模型 ID，不改其他插件配置、不代理图片请求。用量卡 GET 只读缓存，POST 刷新。Codex 重置经 POST /magpie/quotas/codex-reset，周用量≥80% 时取最早到期卡，须两次确认，4xx 未消耗，响应无法解析则锁账号到重启。入口需放行，key 需完整权限。升级复核 AUTO、guard 路由、凭据脱敏、重置和热载。移除改 enabled:false，执行 dsh build 后重启。'

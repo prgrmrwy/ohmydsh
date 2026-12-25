@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 — 2026-12-25
 
 - **修复上游 HTTP/2 流失败未触发重试（prgrmrwy/dsh-magpie-connector#23、#24，感谢 @AbelKeithsun）。** 生成流返回 `upstream_http2_stream_error` / `Upstream HTTP/2 stream failed` 时，现在归为可重试的 `TRANSPORT`，交给 DSH 的 `llm-retry`；此前会落到不可重试的 `MAGPIE_GENERATION_FAILED`。
 
